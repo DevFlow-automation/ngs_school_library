@@ -182,6 +182,18 @@ export async function DELETE(
     }
 
     try {
+      const { error: sessionsDelError } = await supabase
+        .from('reading_sessions')
+        .delete()
+        .eq('student_id', id);
+      if (sessionsDelError && !isMissingTableError(sessionsDelError)) {
+        console.warn('Не удалось удалить reading_sessions перед удалением ученика:', sessionsDelError);
+      }
+    } catch {
+      // Таблица reading_sessions может отсутствовать
+    }
+
+    try {
       const { error: msgDelError } = await supabase
         .from('student_messages')
         .delete()

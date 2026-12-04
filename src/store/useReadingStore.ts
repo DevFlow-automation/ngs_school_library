@@ -29,6 +29,16 @@ export interface BookProgress {
   minSecondsPerPage?: number | null;
   totalTurnSeconds?: number;
   completionRejectedReason?: string | null;
+  /** Когда ученик впервые открыл книгу */
+  startedAt?: string | null;
+  /** Когда ученик открыл книгу в последней сессии */
+  lastOpenedAt?: string | null;
+  /** Когда ученик завершил/закрыл последнее чтение */
+  lastClosedAt?: string | null;
+  /** Когда книга была честно дочитана (100%) */
+  completedAt?: string | null;
+  /** Последняя синхронизация чтения */
+  lastReadAt?: string | null;
   /** Ключи страниц ("глава:страница"), за которые уже начислены честные баллы */
   creditedPages?: string[];
   /** Базовая позиция, синхронизированная с БД (защита от повторного фарма при смене устройства/инкогнито) */
@@ -45,7 +55,19 @@ export interface ReadingMetricDelta {
 }
 
 const MAX_TURN_DURATION_FOR_AVG_SEC = 180;
+let timestampColumnsUnsupported = false;
 let metricsColumnsUnsupported = false;
+
+function isMissingColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    msg.includes('column') ||
+    msg.includes('schema cache')
+  );
+}
 
 async function upsertProgressToSupabase(payload: {
   student_id: string;
@@ -60,6 +82,10 @@ async function upsertProgressToSupabase(payload: {
   avg_seconds_per_page: number;
   min_seconds_per_page: number | null;
   last_read_at: string;
+  started_at?: string | null;
+  last_opened_at?: string | null;
+  last_closed_at?: string | null;
+  completed_at?: string | null;
 }) {
   const basePayload = {
     student_id: payload.student_id,
@@ -71,6 +97,23 @@ async function upsertProgressToSupabase(payload: {
     last_read_at: payload.last_read_at,
   };
 
+  const metricsPayload = {
+    ...basePayload,
+    reading_seconds: payload.reading_seconds,
+    pages_turned: payload.pages_turned,
+    fast_turns_count: payload.fast_turns_count,
+    avg_seconds_per_page: payload.avg_seconds_per_page,
+    min_seconds_per_page: payload.min_seconds_per_page,
+  };
+
+  const fullPayload = {
+    ...metricsPayload,
+    started_at: payload.started_at ?? null,
+    last_opened_at: payload.last_opened_at ?? null,
+    last_closed_at: payload.last_closed_at ?? null,
+    completed_at: payload.completed_at ?? null,
+  };
+
   if (metricsColumnsUnsupported) {
     const { error } = await supabase
       .from('reading_progress')
@@ -79,26 +122,32 @@ async function upsertProgressToSupabase(payload: {
     return;
   }
 
-  const { error } = await supabase
+  if (!timestampColumnsUnsupported) {
+    const { error } = await supabase
+      .from('reading_progress')
+      .upsert(fullPayload, { onConflict: 'student_id,book_id' });
+
+    if (!error) return;
+    if (!isMissingColumnError(error)) {
+      console.error('Ошибка сохранения прогресса:', error);
+      return;
+    }
+    timestampColumnsUnsupported = true;
+  }
+
+  const { error: metricsError } = await supabase
     .from('reading_progress')
-    .upsert(payload, { onConflict: 'student_id,book_id' });
+    .upsert(metricsPayload, { onConflict: 'student_id,book_id' });
 
-  if (error) {
-    const msg = String(error.message || '');
-    const isMissingColumn =
-      error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      msg.includes('column') ||
-      msg.includes('schema cache');
-
-    if (isMissingColumn) {
+  if (metricsError) {
+    if (isMissingColumnError(metricsError)) {
       metricsColumnsUnsupported = true;
       const { error: fallbackError } = await supabase
         .from('reading_progress')
         .upsert(basePayload, { onConflict: 'student_id,book_id' });
       if (fallbackError) console.error('Ошибка сохранения прогресса:', fallbackError);
     } else {
-      console.error('Ошибка сохранения прогресса:', error);
+      console.error('Ошибка сохранения прогресса:', metricsError);
     }
   }
 }
@@ -142,7 +191,17 @@ interface ReadingState {
   openReader: (bookId: string, chapterIndex?: number) => void;
   closeReader: () => void;
   setChapterIndex: (index: number) => void;
-  saveProgress: (bookId: string, chapterIndex: number, pageIndex: number, totalChapters: number, totalPages: number, startChapterIndex?: number) => void;
+  markReadingOpened: (bookId: string, openedAt?: string) => void;
+  markReadingClosed: (bookId: string, closedAt?: string) => void;
+  saveProgress: (
+    bookId: string,
+    chapterIndex: number,
+    pageIndex: number,
+    totalChapters: number,
+    totalPages: number,
+    startChapterIndex?: number,
+    totalBookPages?: number
+  ) => void;
   recordReadingMetrics: (bookId: string, delta: ReadingMetricDelta) => void;
   setReaderFontSize: (size: number) => void;
   setReaderFontFamily: (font: ReaderFont) => void;
@@ -297,7 +356,8 @@ export const useReadingStore = create<ReadingState>()(
               rowChapter > 0 ||
               rowPage > 0 ||
               readingSeconds > 0 ||
-              pagesTurned > 0
+              pagesTurned > 0 ||
+              Boolean(row.started_at || row.last_opened_at)
             ) {
               progressMap[row.book_id] = {
                 chapterIndex: rowChapter,
@@ -309,6 +369,11 @@ export const useReadingStore = create<ReadingState>()(
                 avgSecondsPerPage,
                 minSecondsPerPage,
                 totalTurnSeconds: avgSecondsPerPage * pagesTurned,
+                startedAt: row.started_at ?? prevLocal?.startedAt ?? null,
+                lastOpenedAt: row.last_opened_at ?? prevLocal?.lastOpenedAt ?? null,
+                lastClosedAt: row.last_closed_at ?? prevLocal?.lastClosedAt ?? null,
+                completedAt: row.completed_at ?? prevLocal?.completedAt ?? null,
+                lastReadAt: row.last_read_at ?? prevLocal?.lastReadAt ?? null,
                 creditedPages,
                 syncedBaseline,
               };
@@ -366,7 +431,11 @@ export const useReadingStore = create<ReadingState>()(
           fast_turns_count: curr.fastTurnsCount || 0,
           avg_seconds_per_page: Number((curr.avgSecondsPerPage || 0).toFixed(1)),
           min_seconds_per_page: curr.minSecondsPerPage ?? null,
-          last_read_at: new Date().toISOString(),
+          last_read_at: curr.lastReadAt || new Date().toISOString(),
+          started_at: curr.startedAt ?? null,
+          last_opened_at: curr.lastOpenedAt ?? null,
+          last_closed_at: curr.lastClosedAt ?? null,
+          completed_at: curr.completedAt ?? null,
         });
       },
 
@@ -379,8 +448,113 @@ export const useReadingStore = create<ReadingState>()(
       closeReader: () => set({ activeBookId: null }),
       setChapterIndex: (index) => set({ activeChapterIndex: index }),
 
-      saveProgress: (bookId, chapterIndex, pageIndex, totalChapters, totalPages, startChapterIndex = 0) => {
+      markReadingOpened: (bookId, openedAt) => {
         const { student, myShelfIds, readingProgress } = get();
+        const now = openedAt || new Date().toISOString();
+        const prev = readingProgress[bookId];
+        const nextEntry: BookProgress = {
+          chapterIndex: prev?.chapterIndex ?? 0,
+          pageIndex: prev?.pageIndex ?? 0,
+          percent: prev?.percent ?? 0,
+          readingSeconds: prev?.readingSeconds ?? 0,
+          pagesTurned: prev?.pagesTurned ?? 0,
+          fastTurnsCount: prev?.fastTurnsCount ?? 0,
+          avgSecondsPerPage: prev?.avgSecondsPerPage ?? 0,
+          minSecondsPerPage: prev?.minSecondsPerPage ?? null,
+          totalTurnSeconds: prev?.totalTurnSeconds ?? 0,
+          completionRejectedReason: prev?.completionRejectedReason ?? null,
+          startedAt: prev?.startedAt || now,
+          lastOpenedAt: now,
+          lastClosedAt: prev?.lastClosedAt ?? now,
+          completedAt: prev?.completedAt ?? null,
+          lastReadAt: now,
+          creditedPages: prev?.creditedPages,
+          syncedBaseline: prev?.syncedBaseline ?? null,
+        };
+
+        set({
+          readingProgress: {
+            ...readingProgress,
+            [bookId]: nextEntry,
+          },
+        });
+
+        if (student) {
+          void upsertProgressToSupabase({
+            student_id: student.id,
+            book_id: bookId,
+            is_bookmarked: myShelfIds.includes(bookId),
+            current_chapter: nextEntry.chapterIndex,
+            current_page: nextEntry.pageIndex,
+            progress_percent: nextEntry.percent,
+            reading_seconds: Math.round(nextEntry.readingSeconds || 0),
+            pages_turned: nextEntry.pagesTurned || 0,
+            fast_turns_count: nextEntry.fastTurnsCount || 0,
+            avg_seconds_per_page: Number((nextEntry.avgSecondsPerPage || 0).toFixed(1)),
+            min_seconds_per_page: nextEntry.minSecondsPerPage ?? null,
+            last_read_at: now,
+            started_at: nextEntry.startedAt ?? now,
+            last_opened_at: nextEntry.lastOpenedAt ?? now,
+            last_closed_at: nextEntry.lastClosedAt ?? now,
+            completed_at: nextEntry.completedAt ?? null,
+          });
+        }
+      },
+
+      markReadingClosed: (bookId, closedAt) => {
+        const { student, myShelfIds, readingProgress } = get();
+        const prev = readingProgress[bookId];
+        if (!prev) return;
+
+        const now = closedAt || new Date().toISOString();
+        const nextEntry: BookProgress = {
+          ...prev,
+          startedAt: prev.startedAt || prev.lastOpenedAt || now,
+          lastOpenedAt: prev.lastOpenedAt || prev.startedAt || now,
+          lastClosedAt: now,
+          lastReadAt: now,
+        };
+
+        set({
+          readingProgress: {
+            ...readingProgress,
+            [bookId]: nextEntry,
+          },
+        });
+
+        if (student) {
+          void upsertProgressToSupabase({
+            student_id: student.id,
+            book_id: bookId,
+            is_bookmarked: myShelfIds.includes(bookId),
+            current_chapter: nextEntry.chapterIndex,
+            current_page: nextEntry.pageIndex,
+            progress_percent: nextEntry.percent,
+            reading_seconds: Math.round(nextEntry.readingSeconds || 0),
+            pages_turned: nextEntry.pagesTurned || 0,
+            fast_turns_count: nextEntry.fastTurnsCount || 0,
+            avg_seconds_per_page: Number((nextEntry.avgSecondsPerPage || 0).toFixed(1)),
+            min_seconds_per_page: nextEntry.minSecondsPerPage ?? null,
+            last_read_at: now,
+            started_at: nextEntry.startedAt ?? now,
+            last_opened_at: nextEntry.lastOpenedAt ?? now,
+            last_closed_at: now,
+            completed_at: nextEntry.completedAt ?? null,
+          });
+        }
+      },
+
+      saveProgress: (
+        bookId,
+        chapterIndex,
+        pageIndex,
+        totalChapters,
+        totalPages,
+        startChapterIndex = 0,
+        totalBookPages
+      ) => {
+        const { student, myShelfIds, readingProgress } = get();
+        const now = new Date().toISOString();
         const rawPercent = computeProgressPercent(
           chapterIndex,
           pageIndex,
@@ -407,12 +581,21 @@ export const useReadingStore = create<ReadingState>()(
             fastTurnsCount,
             avgSecondsPerPage,
             minSecondsPerPage,
+            currentChapter: chapterIndex,
+            currentPage: pageIndex,
+            totalBookPages: totalBookPages ?? null,
+            totalBookChapters: totalChapters,
           });
           if (!check.counted) {
             percent = 94;
             completionRejectedReason = check.reason;
           }
         }
+
+        const startedAt = prev?.startedAt || prev?.lastOpenedAt || now;
+        const lastOpenedAt = prev?.lastOpenedAt || prev?.startedAt || now;
+        const completedAt =
+          percent >= 95 ? prev?.completedAt || now : prev?.completedAt ?? null;
 
         const nextEntry: BookProgress = {
           chapterIndex,
@@ -425,6 +608,11 @@ export const useReadingStore = create<ReadingState>()(
           minSecondsPerPage,
           totalTurnSeconds: prev?.totalTurnSeconds || 0,
           completionRejectedReason,
+          startedAt,
+          lastOpenedAt,
+          lastClosedAt: now,
+          completedAt,
+          lastReadAt: now,
           creditedPages: prev?.creditedPages,
           syncedBaseline: prev?.syncedBaseline ?? null,
         };
@@ -449,13 +637,18 @@ export const useReadingStore = create<ReadingState>()(
             fast_turns_count: nextEntry.fastTurnsCount || 0,
             avg_seconds_per_page: Number((nextEntry.avgSecondsPerPage || 0).toFixed(1)),
             min_seconds_per_page: nextEntry.minSecondsPerPage ?? null,
-            last_read_at: new Date().toISOString(),
+            last_read_at: now,
+            started_at: startedAt,
+            last_opened_at: lastOpenedAt,
+            last_closed_at: now,
+            completed_at: completedAt,
           });
         }
       },
 
       recordReadingMetrics: (bookId, delta) => {
         const { student, myShelfIds, readingProgress } = get();
+        const now = new Date().toISOString();
         const prev = readingProgress[bookId] || {
           chapterIndex: 0,
           pageIndex: 0,
@@ -466,6 +659,8 @@ export const useReadingStore = create<ReadingState>()(
           avgSecondsPerPage: 0,
           minSecondsPerPage: null,
           totalTurnSeconds: 0,
+          startedAt: now,
+          lastOpenedAt: now,
         };
 
         const addSeconds = Math.max(0, Math.round(delta.deltaSeconds || 0));
@@ -505,6 +700,8 @@ export const useReadingStore = create<ReadingState>()(
           return;
         }
 
+        const startedAt = prev.startedAt || prev.lastOpenedAt || now;
+        const lastOpenedAt = prev.lastOpenedAt || prev.startedAt || now;
         const nextEntry: BookProgress = {
           ...prev,
           readingSeconds: nextReadingSeconds,
@@ -513,6 +710,10 @@ export const useReadingStore = create<ReadingState>()(
           avgSecondsPerPage: nextAvg,
           minSecondsPerPage: nextMin,
           totalTurnSeconds: nextTotalTurnSeconds,
+          startedAt,
+          lastOpenedAt,
+          lastClosedAt: now,
+          lastReadAt: now,
           creditedPages: nextCreditedPages,
         };
 
@@ -536,7 +737,11 @@ export const useReadingStore = create<ReadingState>()(
             fast_turns_count: nextEntry.fastTurnsCount || 0,
             avg_seconds_per_page: Number((nextEntry.avgSecondsPerPage || 0).toFixed(1)),
             min_seconds_per_page: nextEntry.minSecondsPerPage ?? null,
-            last_read_at: new Date().toISOString(),
+            last_read_at: now,
+            started_at: startedAt,
+            last_opened_at: lastOpenedAt,
+            last_closed_at: now,
+            completed_at: nextEntry.completedAt ?? null,
           });
         }
       },

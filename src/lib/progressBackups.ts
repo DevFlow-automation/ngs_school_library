@@ -12,6 +12,10 @@ export interface AdminProgressRow {
   avg_seconds_per_page?: number | null;
   min_seconds_per_page?: number | null;
   last_read_at?: string | null;
+  started_at?: string | null;
+  last_opened_at?: string | null;
+  last_closed_at?: string | null;
+  completed_at?: string | null;
 }
 
 export interface ResetProgressBackup {

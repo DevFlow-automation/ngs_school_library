@@ -16,11 +16,18 @@ import {
   type ResetProgressBackup,
 } from '@/lib/progressBackups';
 import {
+  areTimestampsDistinct,
   evaluateBookCompletion,
   evaluateReadingPace,
+  formatReadingDateTime,
+  formatReadingDateTimeFull,
   formatReadingDuration,
   formatTurnSpeed,
 } from '@/lib/readingMetrics';
+import {
+  isMissingReadingSessionsTableError,
+  type ReadingSessionItem,
+} from '@/lib/readingSessions';
 import { isAutoWarningMessage } from '@/lib/autoWarnings';
 import {
   formatPointsDelta,
@@ -47,6 +54,7 @@ import {
 import {
   ArrowLeft,
   BookOpen,
+  CalendarClock,
   Clock,
   Zap,
   ShieldAlert,
@@ -85,6 +93,10 @@ interface ProgressRow {
   avg_seconds_per_page?: number | null;
   min_seconds_per_page?: number | null;
   last_read_at?: string | null;
+  started_at?: string | null;
+  last_opened_at?: string | null;
+  last_closed_at?: string | null;
+  completed_at?: string | null;
 }
 
 interface StudentDetail {
@@ -100,6 +112,8 @@ interface BookInfo {
   title: string;
   author: string;
   cover_gradient?: string | null;
+  total_pages?: number | null;
+  total_chapters?: number | null;
 }
 
 interface StudentMessageItem {
@@ -154,6 +168,9 @@ export default function AdminStudentProfilePage() {
   const [messages, setMessages] = useState<StudentMessageItem[]>([]);
   const [pointAdjustments, setPointAdjustments] = useState<StudentPointAdjustment[]>([]);
   const [adjustmentsTableMissing, setAdjustmentsTableMissing] = useState(false);
+  const [readingSessions, setReadingSessions] = useState<ReadingSessionItem[]>([]);
+  const [sessionsTableMissing, setSessionsTableMissing] = useState(false);
+  const [sessionBookFilter, setSessionBookFilter] = useState<string>('all');
   const [isLoading, setIsLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
@@ -207,8 +224,16 @@ export default function AdminStudentProfilePage() {
           .select('*, reading_progress(*)')
           .eq('id', studentId)
           .maybeSingle(),
-        supabase.from('books').select('id, title, author, cover_gradient'),
+        supabase.from('books').select('id, title, author, cover_gradient, total_pages, total_chapters'),
       ]);
+
+      let resolvedBooksData: BookInfo[] | null = (booksRes.data as BookInfo[] | null) ?? null;
+      if (booksRes.error) {
+        const fallbackBooks = await supabase
+          .from('books')
+          .select('id, title, author, cover_gradient');
+        resolvedBooksData = (fallbackBooks.data as BookInfo[] | null) ?? null;
+      }
 
       if (!studentRes.data) {
         setNotFound(true);
@@ -217,8 +242,8 @@ export default function AdminStudentProfilePage() {
         setStudent(studentRes.data as StudentDetail);
       }
 
-      if (booksRes.data) {
-        const list = (booksRes.data as BookInfo[]).sort((a, b) =>
+      if (resolvedBooksData) {
+        const list = (resolvedBooksData as BookInfo[]).sort((a, b) =>
           a.title.localeCompare(b.title, 'ru')
         );
         const map: Record<string, BookInfo> = {};
@@ -259,6 +284,26 @@ export default function AdminStudentProfilePage() {
         }
       } catch {
         setPointAdjustments([]);
+      }
+
+      try {
+        const { data: sessData, error: sessError } = await supabase
+          .from('reading_sessions')
+          .select('*')
+          .eq('student_id', studentId)
+          .order('opened_at', { ascending: false })
+          .limit(100);
+        if (sessError) {
+          if (isMissingReadingSessionsTableError(sessError)) {
+            setSessionsTableMissing(true);
+          }
+          setReadingSessions([]);
+        } else {
+          setSessionsTableMissing(false);
+          setReadingSessions((sessData || []) as ReadingSessionItem[]);
+        }
+      } catch {
+        setReadingSessions([]);
       }
     } finally {
       setIsLoading(false);
@@ -521,6 +566,10 @@ export default function AdminStudentProfilePage() {
               ? Number(snapshotRow.min_seconds_per_page)
               : null,
           last_read_at: snapshotRow.last_read_at || null,
+          started_at: snapshotRow.started_at || null,
+          last_opened_at: snapshotRow.last_opened_at || null,
+          last_closed_at: snapshotRow.last_closed_at || null,
+          completed_at: snapshotRow.completed_at || null,
         },
       });
       setResetBackups(getResetBackupsForStudent(student.id));
@@ -551,6 +600,10 @@ export default function AdminStudentProfilePage() {
           minSecondsPerPage: s.min_seconds_per_page ?? null,
           isBookmarked: s.is_bookmarked,
           lastReadAt: s.last_read_at || new Date().toISOString(),
+          startedAt: s.started_at ?? null,
+          lastOpenedAt: s.last_opened_at ?? null,
+          lastClosedAt: s.last_closed_at ?? null,
+          completedAt: s.completed_at ?? null,
           bookTitle: backup.bookTitle,
           notifyStudent: false,
         }),
@@ -657,18 +710,25 @@ export default function AdminStudentProfilePage() {
   const pointsBreakdown = useMemo(
     () =>
       calculateStudentPoints(
-        progressRows.map((r) => ({
-          progressPercent: r.progress_percent || 0,
-          readingSeconds: r.reading_seconds || 0,
-          pagesTurned: r.pages_turned || 0,
-          fastTurnsCount: r.fast_turns_count || 0,
-          avgSecondsPerPage: r.avg_seconds_per_page || 0,
-          minSecondsPerPage: r.min_seconds_per_page ?? null,
-        })),
+        progressRows.map((r) => {
+          const bookMeta = booksMap[r.book_id];
+          return {
+            progressPercent: r.progress_percent || 0,
+            readingSeconds: r.reading_seconds || 0,
+            pagesTurned: r.pages_turned || 0,
+            fastTurnsCount: r.fast_turns_count || 0,
+            avgSecondsPerPage: r.avg_seconds_per_page || 0,
+            minSecondsPerPage: r.min_seconds_per_page ?? null,
+            currentChapter: Number(r.current_chapter || 0),
+            currentPage: Number(r.current_page || 0),
+            totalBookPages: bookMeta?.total_pages ?? null,
+            totalBookChapters: bookMeta?.total_chapters ?? null,
+          };
+        }),
         student?.grade_class,
         bonusPointsTotal
       ),
-    [progressRows, student?.grade_class, bonusPointsTotal]
+    [progressRows, booksMap, student?.grade_class, bonusPointsTotal]
   );
 
   const rankProgress = useMemo(
@@ -691,8 +751,9 @@ export default function AdminStudentProfilePage() {
 
   const suspiciousCount = useMemo(
     () =>
-      progressRows.filter(
-        (r) =>
+      progressRows.filter((r) => {
+        const bookMeta = booksMap[r.book_id];
+        return (
           evaluateReadingPace({
             progressPercent: r.progress_percent || 0,
             readingSeconds: r.reading_seconds || 0,
@@ -700,9 +761,27 @@ export default function AdminStudentProfilePage() {
             fastTurnsCount: r.fast_turns_count || 0,
             avgSecondsPerPage: r.avg_seconds_per_page || 0,
             minSecondsPerPage: r.min_seconds_per_page ?? null,
+            currentChapter: Number(r.current_chapter || 0),
+            currentPage: Number(r.current_page || 0),
+            totalBookPages: bookMeta?.total_pages ?? null,
+            totalBookChapters: bookMeta?.total_chapters ?? null,
           }).status === 'suspicious'
-      ).length,
-    [progressRows]
+        );
+      }).length,
+    [progressRows, booksMap]
+  );
+
+  const sessionBookIds = useMemo(
+    () => Array.from(new Set(readingSessions.map((s) => s.book_id).filter(Boolean))),
+    [readingSessions]
+  );
+
+  const filteredReadingSessions = useMemo(
+    () =>
+      sessionBookFilter === 'all'
+        ? readingSessions
+        : readingSessions.filter((s) => s.book_id === sessionBookFilter),
+    [readingSessions, sessionBookFilter]
   );
 
   const isAccessDenied = Boolean(
@@ -1120,6 +1199,10 @@ export default function AdminStudentProfilePage() {
                       fastTurnsCount: fastTurns,
                       avgSecondsPerPage: avgSec,
                       minSecondsPerPage: minSec,
+                      currentChapter: Number(row.current_chapter || 0),
+                      currentPage: Number(row.current_page || 0),
+                      totalBookPages: book?.total_pages ?? null,
+                      totalBookChapters: book?.total_chapters ?? null,
                     };
                     const pace = evaluateReadingPace(metrics);
                     const completion = evaluateBookCompletion(metrics);
@@ -1256,6 +1339,70 @@ export default function AdminStudentProfilePage() {
                           )}
                         </div>
 
+                        {(() => {
+                          const openedIso = row.last_opened_at || row.started_at || null;
+                          const closedIso = row.last_closed_at || row.last_read_at || null;
+                          const hasDistinctStart = areTimestampsDistinct(
+                            row.started_at,
+                            row.last_opened_at
+                          );
+                          if (!openedIso && !closedIso && !row.completed_at) return null;
+
+                          return (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-2 border-t border-gray-200/70 dark:border-gray-800/80 text-[11px] text-gray-600 dark:text-gray-300">
+                              <span className="inline-flex items-center gap-1 text-gray-400">
+                                <CalendarClock className="w-3.5 h-3.5 text-indigo-500" />
+                              </span>
+                              {hasDistinctStart && row.started_at && (
+                                <span
+                                  className="font-mono"
+                                  title={`Первое открытие книги: ${formatReadingDateTimeFull(row.started_at)}`}
+                                >
+                                  Начал книгу:{' '}
+                                  <b className="text-gray-800 dark:text-gray-100">
+                                    {formatReadingDateTime(row.started_at)}
+                                  </b>
+                                </span>
+                              )}
+                              <span
+                                className="font-mono"
+                                title={
+                                  openedIso
+                                    ? `Открыл чтение: ${formatReadingDateTimeFull(openedIso)}`
+                                    : 'Книга открывалась до включения фиксации времени старта'
+                                }
+                              >
+                                {hasDistinctStart ? 'Открыл (посл. раз): ' : 'Открыл чтение: '}
+                                <b className="text-gray-800 dark:text-gray-100">
+                                  {openedIso ? formatReadingDateTime(openedIso) : 'нет данных'}
+                                </b>
+                              </span>
+                              <span
+                                className="font-mono"
+                                title={
+                                  closedIso
+                                    ? `Завершил чтение: ${formatReadingDateTimeFull(closedIso)}`
+                                    : undefined
+                                }
+                              >
+                                Завершил чтение:{' '}
+                                <b className="text-gray-800 dark:text-gray-100">
+                                  {closedIso ? formatReadingDateTime(closedIso) : '—'}
+                                </b>
+                              </span>
+                              {row.completed_at && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 font-mono text-[10.5px] font-bold"
+                                  title={`Книга дочитана на 100%: ${formatReadingDateTimeFull(row.completed_at)}`}
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Дочитал (100%): {formatReadingDateTime(row.completed_at)}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
+
                         {isUnverifiedFinish && (
                           <div className="px-2.5 py-1.5 rounded-xl bg-red-100/70 dark:bg-red-950/50 text-red-800 dark:text-red-200 text-[11px] flex items-start gap-1.5">
                             <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
@@ -1268,6 +1415,112 @@ export default function AdminStudentProfilePage() {
                     );
                   })
                 )}
+
+                {/* История сессий чтения (открытие и завершение каждого захода в читалку) */}
+                <div className="pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <CalendarClock className="w-4 h-4 text-[#3F51B5]" />
+                      <h3 className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white">
+                        История сессий чтения ({filteredReadingSessions.length})
+                      </h3>
+                    </div>
+
+                    {sessionBookIds.length > 1 && (
+                      <select
+                        value={sessionBookFilter}
+                        onChange={(e) => setSessionBookFilter(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FE] dark:bg-[#14161C] border border-gray-200 dark:border-gray-700 text-[11px] font-semibold outline-none focus:border-indigo-500"
+                      >
+                        <option value="all">Все книги ({readingSessions.length})</option>
+                        {sessionBookIds.map((bId) => (
+                          <option key={bId} value={bId}>
+                            {booksMap[bId]?.title || bId}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {sessionsTableMissing ? (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                      <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Чтобы сохранять подробную историю каждого открытия и закрытия книги, выполните один раз SQL из файла{' '}
+                        <code className="px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 font-mono text-[11px]">
+                          supabase_reading_timestamps.sql
+                        </code>{' '}
+                        в Supabase Dashboard → SQL Editor.
+                      </span>
+                    </div>
+                  ) : filteredReadingSessions.length === 0 ? (
+                    <p className="text-[11px] text-gray-400">
+                      Сессии чтения появятся здесь после следующего открытия книги учеником.
+                    </p>
+                  ) : (
+                    <div className="rounded-2xl border border-gray-200/80 dark:border-gray-800 overflow-hidden">
+                      <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead>
+                            <tr className="bg-[#F8F9FE] dark:bg-[#14161C] border-b border-gray-200/80 dark:border-gray-800 text-[10.5px] font-bold text-gray-500 dark:text-gray-400">
+                              <th className="py-2 px-3">Книга</th>
+                              <th className="py-2 px-3 whitespace-nowrap">Открыл</th>
+                              <th className="py-2 px-3 whitespace-nowrap">Завершил</th>
+                              <th className="py-2 px-3 whitespace-nowrap">Время</th>
+                              <th className="py-2 px-3 whitespace-nowrap">Позиция и итог</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100 dark:divide-gray-800/80">
+                            {filteredReadingSessions.map((sess) => {
+                              const sessBook = booksMap[sess.book_id];
+                              const samePos =
+                                sess.start_chapter === sess.end_chapter &&
+                                sess.start_page === sess.end_page;
+                              return (
+                                <tr
+                                  key={sess.id}
+                                  className="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]"
+                                >
+                                  <td className="py-2 px-3 font-bold text-indigo-700 dark:text-indigo-300 max-w-[220px] truncate">
+                                    {sessBook?.title || sess.book_id}
+                                  </td>
+                                  <td
+                                    className="py-2 px-3 font-mono whitespace-nowrap text-gray-700 dark:text-gray-200"
+                                    title={formatReadingDateTimeFull(sess.opened_at)}
+                                  >
+                                    {formatReadingDateTime(sess.opened_at)}
+                                  </td>
+                                  <td
+                                    className="py-2 px-3 font-mono whitespace-nowrap text-gray-700 dark:text-gray-200"
+                                    title={
+                                      sess.closed_at
+                                        ? formatReadingDateTimeFull(sess.closed_at)
+                                        : undefined
+                                    }
+                                  >
+                                    {sess.closed_at ? formatReadingDateTime(sess.closed_at) : '—'}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold">
+                                      {formatReadingDuration(Number(sess.duration_seconds || 0))}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-gray-500 dark:text-gray-400 whitespace-nowrap">
+                                    {samePos
+                                      ? `Гл. ${sess.end_chapter + 1}, стр. ${sess.end_page + 1}`
+                                      : `Гл. ${sess.start_chapter + 1}, стр. ${sess.start_page + 1} → Гл. ${sess.end_chapter + 1}, стр. ${sess.end_page + 1}`}
+                                    {sess.pages_turned > 0 && ` • ${sess.pages_turned} стр.`}
+                                    {` • ${sess.progress_percent}%`}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </section>
             )}
 

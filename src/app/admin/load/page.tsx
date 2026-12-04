@@ -7,13 +7,15 @@ import { supabase } from '@/lib/supabase';
 import { compareBookGrades, fetchRawBooksMetadataForAdmin, invalidateBooksCache } from '@/lib/booksService';
 import type { Chapter, GradeFilter } from '@/types/book';
 import { getBookFrontMatterInfo } from '@/lib/frontMatter';
+import { computeBookVolumeStats } from '@/lib/bookPagination';
 import {
   Upload, CheckCircle2, FileText, Sparkles, Palette,
   Search, Trash2, Edit3, X, Plus, BookOpen, AlertTriangle,
   Quote, GraduationCap, Users, Lock, LogOut,
-  Shield, RefreshCw, MessageSquare, Send, Filter
+  Shield, ShieldAlert, RefreshCw, MessageSquare, Send, Filter
 } from 'lucide-react';
 import { AdminsManagerTab } from '@/components/AdminsManagerTab';
+import { AdminCheatAuditTab } from '@/components/AdminCheatAuditTab';
 import {
   AdminStudentsTab,
   type AdminStudentMessageItem,
@@ -61,6 +63,8 @@ interface DbBook {
   cover_gradient: string;
   curriculum?: boolean;
   chapters?: any[];
+  total_pages?: number | null;
+  total_chapters?: number | null;
   created_at?: string;
 }
 
@@ -98,7 +102,8 @@ export default function AdminDashboardPage() {
   const isClassRestrictedCurator = hasClassRestrictions(currentAdmin);
 
   // Вкладки
-  const [activeMode, setActiveMode] = useState<'manage' | 'add' | 'quotes' | 'students' | 'admins'>('manage');
+  const [activeMode, setActiveMode] = useState<'manage' | 'add' | 'quotes' | 'students' | 'audit' | 'admins'>('manage');
+  const [auditFlaggedCount, setAuditFlaggedCount] = useState<number | null>(null);
 
   // Книги
   const [booksList, setBooksList] = useState<DbBook[]>([]);
@@ -322,6 +327,10 @@ export default function AdminDashboardPage() {
               ? Number(snapshotRow.min_seconds_per_page)
               : null,
           last_read_at: snapshotRow.last_read_at || null,
+          started_at: snapshotRow.started_at || null,
+          last_opened_at: snapshotRow.last_opened_at || null,
+          last_closed_at: snapshotRow.last_closed_at || null,
+          completed_at: snapshotRow.completed_at || null,
         },
       });
 
@@ -334,11 +343,14 @@ export default function AdminDashboardPage() {
   const resolveAllowedTab = (
     role: AdminSessionUser['role'],
     requestedTab: string | null
-  ): 'manage' | 'add' | 'quotes' | 'students' | 'admins' => {
-    if (role === 'supervisor') return 'students';
+  ): 'manage' | 'add' | 'quotes' | 'students' | 'audit' | 'admins' => {
+    if (role === 'supervisor') {
+      return requestedTab === 'audit' ? 'audit' : 'students';
+    }
     if (requestedTab === 'admins' && role === 'superadmin') return 'admins';
     if (
       requestedTab === 'students' ||
+      requestedTab === 'audit' ||
       requestedTab === 'manage' ||
       requestedTab === 'add' ||
       requestedTab === 'quotes'
@@ -574,21 +586,36 @@ export default function AdminDashboardPage() {
     setUploadStatus('idle');
 
     try {
+      const volume = computeBookVolumeStats(parsedChapters);
+      const baseBookRow = {
+        title,
+        author,
+        grade,
+        category,
+        category_name: CATEGORY_MAP[category] || 'Русская классика',
+        synopsis: synopsis || `Произведение «${title}» автора ${author}`,
+        curriculum: isCurriculum,
+        chapters: parsedChapters,
+        cover_gradient: selectedGradient,
+      };
+
       const { error: dbError } = await supabase.from('books').insert([
         {
-          title,
-          author,
-          grade,
-          category,
-          category_name: CATEGORY_MAP[category] || 'Русская классика',
-          synopsis: synopsis || `Произведение «${title}» автора ${author}`,
-          curriculum: isCurriculum,
-          chapters: parsedChapters,
-          cover_gradient: selectedGradient,
+          ...baseBookRow,
+          total_pages: volume.mainContentPages,
+          total_chapters: volume.totalChapters,
         },
       ]);
 
-      if (dbError) throw dbError;
+      if (dbError) {
+        const msg = String(dbError.message || '').toLowerCase();
+        if (dbError.code === '42703' || dbError.code === 'PGRST204' || msg.includes('column')) {
+          const { error: fallbackErr } = await supabase.from('books').insert([baseBookRow]);
+          if (fallbackErr) throw fallbackErr;
+        } else {
+          throw dbError;
+        }
+      }
 
       setUploadStatus('success');
       setTitle('');
@@ -753,7 +780,7 @@ export default function AdminDashboardPage() {
     <div className="min-h-screen bg-[#F8F9FE] dark:bg-[#111318] p-4 sm:p-8">
       <div
         className={`mx-auto space-y-6 transition-all ${
-          activeMode === 'students' ? 'max-w-7xl' : 'max-w-5xl'
+          activeMode === 'students' || activeMode === 'audit' ? 'max-w-7xl' : 'max-w-5xl'
         }`}
       >
 
@@ -840,6 +867,29 @@ export default function AdminDashboardPage() {
             >
               <Users className="w-4 h-4" />
               {isClassRestrictedCurator ? `Мои ученики (${visibleStudents.length})` : `Ученики (${visibleStudents.length})`}
+            </button>
+
+            <button
+              onClick={() => setActiveMode('audit')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                activeMode === 'audit'
+                  ? 'bg-red-600 text-white shadow-md'
+                  : 'bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40'
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4" />
+              <span>Аудит накруток</span>
+              {auditFlaggedCount !== null && auditFlaggedCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    activeMode === 'audit'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-red-600 text-white'
+                  }`}
+                >
+                  {auditFlaggedCount}
+                </span>
+              )}
             </button>
 
             {isSuperadmin && (
@@ -1331,6 +1381,8 @@ export default function AdminDashboardPage() {
               id: b.id,
               title: b.title,
               author: b.author,
+              total_pages: b.total_pages ?? null,
+              total_chapters: b.total_chapters ?? null,
             }))}
             messagesByStudent={messagesByStudent}
             adjustmentsByStudent={adjustmentsByStudent}
@@ -1345,6 +1397,18 @@ export default function AdminDashboardPage() {
               setProgressEditorTarget({ student, row })
             }
             onResetBookProgress={handleResetBookProgress}
+          />
+        )}
+
+        {/* ВКЛАДКА 4.5: АУДИТ НАКРУТОК И МАССОВЫЙ ОТКАТ */}
+        {activeMode === 'audit' && (
+          <AdminCheatAuditTab
+            canSyncBookStats={canManageLibrary}
+            onFlaggedCountChange={setAuditFlaggedCount}
+            onDataChanged={async () => {
+              invalidateBooksCache();
+              await Promise.all([fetchActivity(), fetchBooks()]);
+            }}
           />
         )}
 

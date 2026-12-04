@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { BookOpen, Search, Moon, Sun, X, User, LogOut, Bell } from 'lucide-react';
 import { useReadingStore } from '@/store/useReadingStore';
 import { calculateStudentPoints, getAgeGroup, getFrameRewardById } from '@/lib/gamification';
+import { getCachedBookById } from '@/lib/booksService';
 import { AVATAR_RARITY_META, getAvatarById, resolveEffectiveAvatarId } from '@/lib/avatars';
 import { StudentAvatar } from '@/components/StudentAvatar';
 
@@ -51,14 +52,21 @@ export const Header: React.FC = () => {
   const pointsSummary = useMemo(() => {
     if (!student) return null;
     return calculateStudentPoints(
-      Object.values(readingProgress).map((p) => ({
-        progressPercent: p.percent || 0,
-        readingSeconds: p.readingSeconds || 0,
-        pagesTurned: p.pagesTurned || 0,
-        fastTurnsCount: p.fastTurnsCount || 0,
-        avgSecondsPerPage: p.avgSecondsPerPage || 0,
-        minSecondsPerPage: p.minSecondsPerPage ?? null,
-      })),
+      Object.entries(readingProgress).map(([bookId, p]) => {
+        const bookMeta = getCachedBookById(bookId);
+        return {
+          progressPercent: p.percent || 0,
+          readingSeconds: p.readingSeconds || 0,
+          pagesTurned: p.pagesTurned || 0,
+          fastTurnsCount: p.fastTurnsCount || 0,
+          avgSecondsPerPage: p.avgSecondsPerPage || 0,
+          minSecondsPerPage: p.minSecondsPerPage ?? null,
+          currentChapter: p.chapterIndex ?? null,
+          currentPage: p.pageIndex ?? null,
+          totalBookPages: bookMeta?.totalPages ?? null,
+          totalBookChapters: bookMeta?.totalChapters ?? null,
+        };
+      }),
       student.gradeClass,
       bonusPoints
     );

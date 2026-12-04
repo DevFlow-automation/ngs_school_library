@@ -13,6 +13,7 @@ import {
 import { AVATAR_RARITY_META, getAvatarsForAgeGroup } from '@/lib/avatars';
 import { formatReadingDuration } from '@/lib/readingMetrics';
 import { sumPointAdjustments } from '@/lib/pointAdjustments';
+import { fetchBooksMetadata } from '@/lib/booksService';
 import { Trophy, Sparkles, Clock, BookOpen, Loader2 } from 'lucide-react';
 
 interface RawStudentRow {
@@ -20,6 +21,9 @@ interface RawStudentRow {
   full_name: string;
   grade_class: string;
   reading_progress?: {
+    book_id?: string | null;
+    current_chapter?: number | null;
+    current_page?: number | null;
     progress_percent?: number | null;
     reading_seconds?: number | null;
     pages_turned?: number | null;
@@ -82,19 +86,25 @@ export const TopReadersLeaderboard: React.FC = () => {
 
     async function fetchLeaderboard() {
       try {
-        const [{ data, error }, adjRes] = await Promise.all([
+        const [{ data, error }, adjRes, booksList] = await Promise.all([
           supabase
             .from('students')
             .select('id, full_name, grade_class, reading_progress(*)'),
           supabase
             .from('student_point_adjustments')
             .select('student_id, points'),
+          fetchBooksMetadata().catch(() => []),
         ]);
 
         if (cancelled) return;
         if (error || !data) {
           setIsLoaded(true);
           return;
+        }
+
+        const bookPagesById: Record<string, { totalPages?: number | null; totalChapters?: number | null }> = {};
+        for (const b of booksList) {
+          bookPagesById[b.id] = { totalPages: b.totalPages, totalChapters: b.totalChapters };
         }
 
         const adjustmentsByStudent: Record<string, { points: number }[]> = {};
@@ -107,17 +117,30 @@ export const TopReadersLeaderboard: React.FC = () => {
 
         const computed: RankedStudent[] = (data as RawStudentRow[]).map((st) => {
           const ageGroup = getAgeGroup(st.grade_class);
-          const metrics = (st.reading_progress || []).map((r) => ({
-            progressPercent: Number(r.progress_percent || 0),
-            readingSeconds: Number(r.reading_seconds || 0),
-            pagesTurned: Number(r.pages_turned || 0),
-            fastTurnsCount: Number(r.fast_turns_count || 0),
-            avgSecondsPerPage: Number(r.avg_seconds_per_page || 0),
-            minSecondsPerPage:
-              r.min_seconds_per_page !== null && r.min_seconds_per_page !== undefined
-                ? Number(r.min_seconds_per_page)
-                : null,
-          }));
+          const metrics = (st.reading_progress || []).map((r) => {
+            const bookMeta = r.book_id ? bookPagesById[r.book_id] : undefined;
+            return {
+              progressPercent: Number(r.progress_percent || 0),
+              readingSeconds: Number(r.reading_seconds || 0),
+              pagesTurned: Number(r.pages_turned || 0),
+              fastTurnsCount: Number(r.fast_turns_count || 0),
+              avgSecondsPerPage: Number(r.avg_seconds_per_page || 0),
+              minSecondsPerPage:
+                r.min_seconds_per_page !== null && r.min_seconds_per_page !== undefined
+                  ? Number(r.min_seconds_per_page)
+                  : null,
+              currentChapter:
+                r.current_chapter !== null && r.current_chapter !== undefined
+                  ? Number(r.current_chapter)
+                  : null,
+              currentPage:
+                r.current_page !== null && r.current_page !== undefined
+                  ? Number(r.current_page)
+                  : null,
+              totalBookPages: bookMeta?.totalPages ?? null,
+              totalBookChapters: bookMeta?.totalChapters ?? null,
+            };
+          });
 
           const bonusPoints = sumPointAdjustments(adjustmentsByStudent[st.id]);
           const pts = calculateStudentPoints(metrics, st.grade_class, bonusPoints);

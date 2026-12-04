@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase';
 import { BOOKS } from '@/data/books';
 import { Book, BookGrade, CategoryFilter, Chapter } from '@/types/book';
+import { computeBookVolumeStats } from '@/lib/bookPagination';
 
 export interface RawBookMetaRow {
   id: string;
@@ -14,9 +15,14 @@ export interface RawBookMetaRow {
   curriculum?: boolean | null;
   cover_gradient?: string | null;
   is_featured?: boolean | null;
+  total_pages?: number | null;
+  total_chapters?: number | null;
   created_at?: string | null;
   chapters?: Chapter[] | null;
 }
+
+const BOOK_META_STATS_COLUMNS =
+  'id, title, author, grade, category, category_name, synopsis, curriculum, cover_gradient, created_at, year, is_featured, total_pages, total_chapters';
 
 const BOOK_META_FULL_COLUMNS =
   'id, title, author, grade, category, category_name, synopsis, curriculum, cover_gradient, created_at, year, is_featured';
@@ -29,6 +35,7 @@ const BOOK_FULL_SINGLE_COLUMNS =
 
 const CACHE_TTL_MS = 60_000;
 
+let useStatsColumns = true;
 let useCoreMetaOnly = false;
 let cachedBooks: Book[] | null = null;
 let cachedAt = 0;
@@ -86,6 +93,13 @@ export function mapRawBookToBook(raw: RawBookMetaRow, overrideChapters?: Chapter
         : chaptersCache.get(raw.id);
 
   const hasLoadedChapters = Boolean(existingChapters && existingChapters.length > 0);
+  const volume = hasLoadedChapters ? computeBookVolumeStats(existingChapters) : null;
+  const resolvedTotalPages =
+    volume?.mainContentPages ??
+    (typeof raw.total_pages === 'number' && raw.total_pages > 0 ? raw.total_pages : null);
+  const resolvedTotalChapters =
+    volume?.totalChapters ??
+    (typeof raw.total_chapters === 'number' && raw.total_chapters > 0 ? raw.total_chapters : null);
 
   return {
     id: raw.id,
@@ -106,6 +120,8 @@ export function mapRawBookToBook(raw: RawBookMetaRow, overrideChapters?: Chapter
     audioSample: '',
     isFeatured: Boolean(raw.is_featured),
     createdAt: raw.created_at || undefined,
+    totalPages: resolvedTotalPages,
+    totalChapters: resolvedTotalChapters,
     chaptersLoaded: hasLoadedChapters,
     chapters: hasLoadedChapters ? existingChapters! : [],
   };
@@ -117,6 +133,8 @@ function upsertIntoSharedBooks(book: Book) {
     const prev = BOOKS[existingIdx];
     BOOKS[existingIdx] = {
       ...book,
+      totalPages: book.totalPages ?? prev.totalPages ?? null,
+      totalChapters: book.totalChapters ?? prev.totalChapters ?? null,
       chapters: book.chaptersLoaded ? book.chapters : prev.chapters,
       chaptersLoaded: book.chaptersLoaded || prev.chaptersLoaded,
     };
@@ -126,6 +144,23 @@ function upsertIntoSharedBooks(book: Book) {
 }
 
 async function queryMetadataRows(): Promise<RawBookMetaRow[]> {
+  if (useStatsColumns && !useCoreMetaOnly) {
+    const { data, error } = await supabase
+      .from('books')
+      .select(BOOK_META_STATS_COLUMNS)
+      .order('created_at', { ascending: false });
+
+    if (!error) {
+      return (data || []) as RawBookMetaRow[];
+    }
+
+    if (!isMissingColumnError(error)) {
+      throw error;
+    }
+
+    useStatsColumns = false;
+  }
+
   if (!useCoreMetaOnly) {
     const { data, error } = await supabase
       .from('books')

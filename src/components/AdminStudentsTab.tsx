@@ -34,9 +34,13 @@ import {
 } from 'lucide-react';
 import type { AdminProgressRow } from '@/lib/progressBackups';
 import {
+  areTimestampsDistinct,
   evaluateBookCompletion,
   evaluateReadingPace,
+  formatReadingDateTime,
+  formatReadingDateTimeFull,
   formatReadingDuration,
+  formatReadingSessionRange,
   formatTurnSpeed,
   type ReadingPaceStatus,
 } from '@/lib/readingMetrics';
@@ -67,6 +71,10 @@ export interface AdminStudentProgressItem {
   avg_seconds_per_page?: number | null;
   min_seconds_per_page?: number | null;
   last_read_at: string;
+  started_at?: string | null;
+  last_opened_at?: string | null;
+  last_closed_at?: string | null;
+  completed_at?: string | null;
 }
 
 export interface AdminStudentRow {
@@ -92,6 +100,8 @@ export interface AdminBookOption {
   id: string;
   title: string;
   author: string;
+  total_pages?: number | null;
+  total_chapters?: number | null;
 }
 
 type StatusFilter =
@@ -233,17 +243,24 @@ export function AdminStudentsTab({
       const adjustments = adjustmentsByStudent[st.id] || [];
       const bonusPoints = sumPointAdjustments(adjustments);
 
-      const metricsList = progressRows.map((r) => ({
-        progressPercent: r.progress_percent || 0,
-        readingSeconds: Number(r.reading_seconds || 0),
-        pagesTurned: Number(r.pages_turned || 0),
-        fastTurnsCount: Number(r.fast_turns_count || 0),
-        avgSecondsPerPage: Number(r.avg_seconds_per_page || 0),
-        minSecondsPerPage:
-          r.min_seconds_per_page !== null && r.min_seconds_per_page !== undefined
-            ? Number(r.min_seconds_per_page)
-            : null,
-      }));
+      const metricsList = progressRows.map((r) => {
+        const bookMeta = booksById[r.book_id];
+        return {
+          progressPercent: r.progress_percent || 0,
+          readingSeconds: Number(r.reading_seconds || 0),
+          pagesTurned: Number(r.pages_turned || 0),
+          fastTurnsCount: Number(r.fast_turns_count || 0),
+          avgSecondsPerPage: Number(r.avg_seconds_per_page || 0),
+          minSecondsPerPage:
+            r.min_seconds_per_page !== null && r.min_seconds_per_page !== undefined
+              ? Number(r.min_seconds_per_page)
+              : null,
+          currentChapter: Number(r.current_chapter || 0),
+          currentPage: Number(r.current_page || 0),
+          totalBookPages: bookMeta?.total_pages ?? null,
+          totalBookChapters: bookMeta?.total_chapters ?? null,
+        };
+      });
 
       const points = calculateStudentPoints(metricsList, st.grade_class, bonusPoints);
       const rank = getStudentRank(points.totalPoints, getAgeGroup(st.grade_class));
@@ -1171,6 +1188,29 @@ export function AdminStudentsTab({
                               ? `${item.totalPagesTurned} стр.`
                               : '0 стр.'}
                           </div>
+                          {focusBookRow && (focusBookRow.last_opened_at || focusBookRow.started_at || focusBookRow.last_closed_at || focusBookRow.last_read_at) && (
+                            <div
+                              className="text-[10px] text-indigo-600/85 dark:text-indigo-300/85 font-mono mt-0.5"
+                              title={[
+                                (focusBookRow.last_opened_at || focusBookRow.started_at)
+                                  ? `Открыл: ${formatReadingDateTimeFull(focusBookRow.last_opened_at || focusBookRow.started_at)}`
+                                  : null,
+                                (focusBookRow.last_closed_at || focusBookRow.last_read_at)
+                                  ? `Завершил: ${formatReadingDateTimeFull(focusBookRow.last_closed_at || focusBookRow.last_read_at)}`
+                                  : null,
+                                focusBookRow.completed_at
+                                  ? `Дочитал 100%: ${formatReadingDateTimeFull(focusBookRow.completed_at)}`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' • ')}
+                            >
+                              {formatReadingSessionRange(
+                                focusBookRow.last_opened_at || focusBookRow.started_at,
+                                focusBookRow.last_closed_at || focusBookRow.last_read_at
+                              )}
+                            </div>
+                          )}
                         </td>
 
                         {/* Статус темпа + сообщения */}
@@ -1364,22 +1404,20 @@ export function AdminStudentsTab({
                                         ? Number(row.min_seconds_per_page)
                                         : null;
 
-                                    const pace = evaluateReadingPace({
+                                    const rowMetrics = {
                                       progressPercent: row.progress_percent || 0,
                                       readingSeconds: readingSec,
                                       pagesTurned,
                                       fastTurnsCount: fastTurns,
                                       avgSecondsPerPage: avgSec,
                                       minSecondsPerPage: minSec,
-                                    });
-                                    const completionCheck = evaluateBookCompletion({
-                                      progressPercent: row.progress_percent || 0,
-                                      readingSeconds: readingSec,
-                                      pagesTurned,
-                                      fastTurnsCount: fastTurns,
-                                      avgSecondsPerPage: avgSec,
-                                      minSecondsPerPage: minSec,
-                                    });
+                                      currentChapter: Number(row.current_chapter || 0),
+                                      currentPage: Number(row.current_page || 0),
+                                      totalBookPages: bookObj?.total_pages ?? null,
+                                      totalBookChapters: bookObj?.total_chapters ?? null,
+                                    };
+                                    const pace = evaluateReadingPace(rowMetrics);
+                                    const completionCheck = evaluateBookCompletion(rowMetrics);
                                     const isUnverifiedFinish =
                                       (row.progress_percent || 0) >= 94 &&
                                       !completionCheck.counted;
@@ -1547,6 +1585,66 @@ export function AdminStudentsTab({
                                             </span>
                                           )}
                                         </div>
+
+                                        {(() => {
+                                          const openedIso = row.last_opened_at || row.started_at || null;
+                                          const closedIso = row.last_closed_at || row.last_read_at || null;
+                                          const hasDistinctStart = areTimestampsDistinct(
+                                            row.started_at,
+                                            row.last_opened_at
+                                          );
+                                          if (!openedIso && !closedIso && !row.completed_at) return null;
+
+                                          return (
+                                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 border-t border-gray-100 dark:border-gray-800/80 text-[10px] text-gray-500 dark:text-gray-400">
+                                              {hasDistinctStart && row.started_at && (
+                                                <span
+                                                  className="font-mono"
+                                                  title={`Первое открытие книги: ${formatReadingDateTimeFull(row.started_at)}`}
+                                                >
+                                                  Начал:{' '}
+                                                  <b className="text-gray-700 dark:text-gray-200">
+                                                    {formatReadingDateTime(row.started_at)}
+                                                  </b>
+                                                </span>
+                                              )}
+                                              <span
+                                                className="font-mono"
+                                                title={
+                                                  openedIso
+                                                    ? `Время открытия чтения: ${formatReadingDateTimeFull(openedIso)}`
+                                                    : 'Книга открывалась до включения фиксации времени старта'
+                                                }
+                                              >
+                                                Открыл:{' '}
+                                                <b className="text-gray-700 dark:text-gray-200">
+                                                  {openedIso ? formatReadingDateTime(openedIso) : '—'}
+                                                </b>
+                                              </span>
+                                              <span
+                                                className="font-mono"
+                                                title={
+                                                  closedIso
+                                                    ? `Время завершения / последнего чтения: ${formatReadingDateTimeFull(closedIso)}`
+                                                    : undefined
+                                                }
+                                              >
+                                                Завершил:{' '}
+                                                <b className="text-gray-700 dark:text-gray-200">
+                                                  {closedIso ? formatReadingDateTime(closedIso) : '—'}
+                                                </b>
+                                              </span>
+                                              {row.completed_at && (
+                                                <span
+                                                  className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-mono font-bold"
+                                                  title={`Книга дочитана (100%): ${formatReadingDateTimeFull(row.completed_at)}`}
+                                                >
+                                                  ✓ Дочитал: {formatReadingDateTime(row.completed_at)}
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })()}
                                       </div>
                                     );
                                   })}

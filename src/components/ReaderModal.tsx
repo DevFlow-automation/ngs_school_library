@@ -18,6 +18,7 @@ import {
   formatReadingTimer,
   getFastChapterThresholdSeconds,
   getFastTurnThresholdSeconds,
+  getMinPageReadSeconds,
 } from '@/lib/readingMetrics';
 import {
   generateReadingCheckQuestion,
@@ -32,11 +33,13 @@ import {
   getAgeGroup,
   getUnlockableThemesForAgeGroup,
 } from '@/lib/gamification';
-import { paginateChapterParagraphs } from '@/lib/bookPagination';
+import { computeBookVolumeStats, paginateChapterParagraphs } from '@/lib/bookPagination';
+import { getBookFrontMatterInfo } from '@/lib/frontMatter';
 import {
-  getBookFrontMatterInfo,
-  isAllowedPrefaceOrInitialStartJump,
-} from '@/lib/frontMatter';
+  sendReadingCloseBeacon,
+  startReadingSession,
+  updateReadingSession,
+} from '@/lib/readingSessions';
 
 const AUTO_FLUSH_MS = 15000;
 const CHECK_MIN_PAGES = 10;
@@ -77,6 +80,8 @@ export const ReaderModal: React.FC = () => {
     setChapterIndex,
     readingProgress,
     bonusPoints,
+    markReadingOpened,
+    markReadingClosed,
     saveProgress,
     recordReadingMetrics,
     fetchUnreadMessagesCount,
@@ -93,6 +98,9 @@ export const ReaderModal: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showMobileToc, setShowMobileToc] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
+  const [maxUnlockedChapter, setMaxUnlockedChapter] = useState(0);
+  const [maxUnlockedPage, setMaxUnlockedPage] = useState(0);
+  const [pageActiveSec, setPageActiveSec] = useState(0);
   const [chapterSearch, setChapterSearch] = useState('');
   const [liveExtraSec, setLiveExtraSec] = useState(0);
   const [loadedBook, setLoadedBook] = useState<Book | null>(null);
@@ -131,6 +139,12 @@ export const ReaderModal: React.FC = () => {
   const chapterSkipCountRef = useRef(0);
   const maxVisitedChapterRef = useRef(0);
   const warningHideTimerRef = useRef<number | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const sessionBookIdRef = useRef<string | null>(null);
+  const sessionStartSecondsRef = useRef(0);
+  const sessionStartPagesRef = useRef(0);
+  const sessionLatestChapterRef = useRef(0);
+  const sessionLatestPageRef = useRef(0);
 
   const dismissLiveWarning = useCallback(() => {
     if (warningHideTimerRef.current !== null) {
@@ -176,6 +190,41 @@ export const ReaderModal: React.FC = () => {
       keepRunning && !pageLimitReachedRef.current && !activeCheckRef.current ? now : null;
   }, []);
 
+  const syncSessionProgress = useCallback(
+    (bookId: string, opts?: { useBeacon?: boolean; closedAt?: string }) => {
+      const currentStudent = useReadingStore.getState().student;
+      if (!currentStudent?.id) return;
+      const latestProg = useReadingStore.getState().readingProgress[bookId];
+      const closedAt = opts?.closedAt || new Date().toISOString();
+      const durationSeconds = Math.max(
+        0,
+        Math.round((latestProg?.readingSeconds || 0) - sessionStartSecondsRef.current)
+      );
+      const pagesTurned = Math.max(
+        0,
+        (latestProg?.pagesTurned || 0) - sessionStartPagesRef.current
+      );
+      const payload = {
+        sessionId: sessionBookIdRef.current === bookId ? sessionIdRef.current : null,
+        studentId: currentStudent.id,
+        bookId,
+        closedAt,
+        durationSeconds,
+        pagesTurned,
+        endChapter: latestProg?.chapterIndex ?? sessionLatestChapterRef.current,
+        endPage: latestProg?.pageIndex ?? sessionLatestPageRef.current,
+        progressPercent: latestProg?.percent ?? 0,
+      };
+
+      if (opts?.useBeacon) {
+        sendReadingCloseBeacon(payload);
+      } else if (payload.sessionId) {
+        void updateReadingSession(payload);
+      }
+    },
+    []
+  );
+
   const flushReadingMetrics = useCallback(
     (
       bookId: string,
@@ -204,8 +253,12 @@ export const ReaderModal: React.FC = () => {
           skipSync: opts?.skipSync,
         });
       }
+
+      if (!opts?.skipSync) {
+        syncSessionProgress(bookId);
+      }
     },
-    [captureActiveSlice, recordReadingMetrics]
+    [captureActiveSlice, recordReadingMetrics, syncSessionProgress]
   );
 
   // Ленивая подгрузка текста (chapters) только для открытой книги
@@ -294,12 +347,23 @@ export const ReaderModal: React.FC = () => {
     [book?.chapters]
   );
   const mainContentStartIndex = frontMatterInfo.mainContentStartIndex;
+  const bookVolumeStats = useMemo(
+    () => computeBookVolumeStats(book?.chapters),
+    [book?.chapters]
+  );
 
   useEffect(() => {
     if (activeBookId && isBookReady && readyBookId !== activeBookId) {
       const savedProgress = readingProgress[activeBookId];
+      const savedCh = savedProgress?.chapterIndex || 0;
       const savedPage = savedProgress?.pageIndex || 0;
-      setCurrentPage(savedPage < totalPages ? savedPage : 0);
+      const initialPage = savedPage < totalPages ? savedPage : 0;
+      const initialUnlockedCh = Math.max(mainContentStartIndex, savedCh, activeChapterIndex);
+      const initialUnlockedPg = initialUnlockedCh === activeChapterIndex ? initialPage : 0;
+      setCurrentPage(initialPage);
+      setMaxUnlockedChapter(initialUnlockedCh);
+      setMaxUnlockedPage(initialUnlockedPg);
+      setPageActiveSec(0);
       setShowMobileToc(false);
       fastPageStreakRef.current = 0;
       fastChapterStreakRef.current = 0;
@@ -321,11 +385,78 @@ export const ReaderModal: React.FC = () => {
       setCheckWrongIndices([]);
       setCheckWrongCount(0);
       setTimerPauseReason('none');
-      maxVisitedChapterRef.current = Math.max(savedProgress?.chapterIndex || 0, activeChapterIndex);
+      maxVisitedChapterRef.current = Math.max(
+        mainContentStartIndex,
+        savedProgress?.chapterIndex || 0,
+        activeChapterIndex
+      );
       dismissLiveWarning();
+
+      // Фиксируем время открытия книги и запускаем запись сессии чтения
+      const openedAt = new Date().toISOString();
+      sessionIdRef.current = null;
+      sessionBookIdRef.current = activeBookId;
+      sessionStartSecondsRef.current = savedProgress?.readingSeconds || 0;
+      sessionStartPagesRef.current = savedProgress?.pagesTurned || 0;
+      sessionLatestChapterRef.current = activeChapterIndex;
+      sessionLatestPageRef.current = initialPage;
+      markReadingOpened(activeBookId, openedAt);
+
+      const currentStudent = useReadingStore.getState().student;
+      if (currentStudent?.id) {
+        const targetBookId = activeBookId;
+        void startReadingSession({
+          studentId: currentStudent.id,
+          bookId: targetBookId,
+          openedAt,
+          chapterIndex: activeChapterIndex,
+          pageIndex: initialPage,
+          progressPercent: savedProgress?.percent || 0,
+        }).then((createdId) => {
+          if (!createdId) return;
+          if (sessionBookIdRef.current === targetBookId) {
+            sessionIdRef.current = createdId;
+          } else {
+            // Если ученик успел закрыть книгу до ответа Supabase, сразу фиксируем время закрытия
+            const latestProg = useReadingStore.getState().readingProgress[targetBookId];
+            void updateReadingSession({
+              sessionId: createdId,
+              studentId: currentStudent.id,
+              bookId: targetBookId,
+              closedAt: latestProg?.lastClosedAt || new Date().toISOString(),
+              durationSeconds: Math.max(
+                0,
+                Math.round((latestProg?.readingSeconds || 0) - sessionStartSecondsRef.current)
+              ),
+              pagesTurned: Math.max(
+                0,
+                (latestProg?.pagesTurned || 0) - sessionStartPagesRef.current
+              ),
+              endChapter: latestProg?.chapterIndex ?? activeChapterIndex,
+              endPage: latestProg?.pageIndex ?? initialPage,
+              progressPercent: latestProg?.percent ?? 0,
+            });
+          }
+        });
+      }
+
       setReadyBookId(activeBookId);
     }
-  }, [activeBookId, isBookReady, totalPages, readyBookId, activeChapterIndex, dismissLiveWarning]);
+  }, [
+    activeBookId,
+    isBookReady,
+    totalPages,
+    readyBookId,
+    activeChapterIndex,
+    mainContentStartIndex,
+    dismissLiveWarning,
+    markReadingOpened,
+  ]);
+
+  useEffect(() => {
+    sessionLatestChapterRef.current = activeChapterIndex;
+    sessionLatestPageRef.current = currentPage;
+  }, [activeChapterIndex, currentPage]);
 
   useEffect(() => {
     if (textScrollRef.current) {
@@ -341,7 +472,8 @@ export const ReaderModal: React.FC = () => {
         currentPage,
         totalChapters,
         totalPages,
-        mainContentStartIndex
+        mainContentStartIndex,
+        bookVolumeStats.mainContentPages
       );
     }
   }, [
@@ -353,6 +485,7 @@ export const ReaderModal: React.FC = () => {
     totalChapters,
     totalPages,
     mainContentStartIndex,
+    bookVolumeStats.mainContentPages,
   ]);
 
   // Активный таймер чтения: пауза при скрытии вкладки, AFK-пауза (2 мин) и лимит 3 мин/страница
@@ -458,13 +591,19 @@ export const ReaderModal: React.FC = () => {
         resumeTimer();
       } else {
         pauseTimer('blur');
+        const closedAt = new Date().toISOString();
         flushReadingMetrics(activeBookId);
+        markReadingClosed(activeBookId, closedAt);
+        syncSessionProgress(activeBookId, { closedAt });
       }
     };
 
     const handlePageHide = () => {
       pauseTimer('blur');
+      const closedAt = new Date().toISOString();
       flushReadingMetrics(activeBookId);
+      markReadingClosed(activeBookId, closedAt);
+      syncSessionProgress(activeBookId, { useBeacon: true, closedAt });
     };
 
     const activityEvents: (keyof WindowEventMap)[] = [
@@ -487,6 +626,7 @@ export const ReaderModal: React.FC = () => {
     const intervalId = window.setInterval(() => {
       const now = performance.now();
       if (activeSinceRef.current === null) {
+        setPageActiveSec(pageActiveMsRef.current / 1000);
         return;
       }
 
@@ -494,6 +634,8 @@ export const ReaderModal: React.FC = () => {
       const rawLiveMs = Math.max(0, afkCapEnd - activeSinceRef.current);
       const remainingPageAllowance = Math.max(0, MAX_ACTIVE_MS_PER_PAGE - pageActiveMsRef.current);
       const liveMs = Math.min(rawLiveMs, remainingPageAllowance);
+
+      setPageActiveSec((pageActiveMsRef.current + liveMs) / 1000);
 
       if (pageActiveMsRef.current + liveMs >= MAX_ACTIVE_MS_PER_PAGE) {
         captureActiveSlice(false);
@@ -516,7 +658,7 @@ export const ReaderModal: React.FC = () => {
       } else {
         setLiveExtraSec(Math.floor(totalUnsavedMs / 1000));
       }
-    }, 1000);
+    }, 250);
 
     return () => {
       window.clearInterval(intervalId);
@@ -527,11 +669,26 @@ export const ReaderModal: React.FC = () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('focus', resumeTimer);
       window.removeEventListener('pagehide', handlePageHide);
+      const closedAt = new Date().toISOString();
       flushReadingMetrics(activeBookId);
+      markReadingClosed(activeBookId, closedAt);
+      syncSessionProgress(activeBookId, { closedAt });
+      if (sessionBookIdRef.current === activeBookId) {
+        sessionBookIdRef.current = null;
+        sessionIdRef.current = null;
+      }
       activeSinceRef.current = null;
       dismissLiveWarning();
     };
-  }, [activeBookId, readyBookId, captureActiveSlice, flushReadingMetrics, dismissLiveWarning]);
+  }, [
+    activeBookId,
+    readyBookId,
+    captureActiveSlice,
+    flushReadingMetrics,
+    dismissLiveWarning,
+    markReadingClosed,
+    syncSessionProgress,
+  ]);
 
   // Авто-предупреждение в профиль, если ученик дошёл до конца книги, но она не засчитана из-за темпа/перескока
   useEffect(() => {
@@ -550,6 +707,10 @@ export const ReaderModal: React.FC = () => {
       fastTurnsCount: prog.fastTurnsCount || 0,
       avgSecondsPerPage: prog.avgSecondsPerPage || 0,
       minSecondsPerPage: prog.minSecondsPerPage ?? null,
+      currentChapter: activeChapterIndex,
+      currentPage,
+      totalBookPages: bookVolumeStats.mainContentPages,
+      totalBookChapters: totalChapters,
     });
 
     if (!check.counted) {
@@ -667,6 +828,26 @@ export const ReaderModal: React.FC = () => {
   const isBookmarked = myShelfIds.includes(book.id);
   const currentBookProgress = readingProgress[book.id];
   const totalDisplaySeconds = (currentBookProgress?.readingSeconds || 0) + liveExtraSec;
+  const maxSelectableChapter = Math.max(maxUnlockedChapter, mainContentStartIndex);
+  const isFrontMatterChapter = activeChapterIndex < mainContentStartIndex;
+  const isBeforeUnlockedFrontier =
+    activeChapterIndex < maxUnlockedChapter ||
+    (activeChapterIndex === maxUnlockedChapter && currentPage < maxUnlockedPage);
+  const currentPageKey = `${activeChapterIndex}:${currentPage}`;
+  const isCurrentPageCredited = Boolean(
+    currentBookProgress?.creditedPages?.includes(currentPageKey)
+  );
+  const requiresReadTimer =
+    !isFrontMatterChapter && !isBeforeUnlockedFrontier && !isCurrentPageCredited;
+  const currentPageChars = currentParagraphs.join(' ').length;
+  const requiredPageSeconds = requiresReadTimer ? getMinPageReadSeconds(currentPageChars) : 0;
+  const remainingReadSec = Math.max(0, Math.ceil(requiredPageSeconds - pageActiveSec));
+  const isAdvanceLocked = requiresReadTimer && remainingReadSec > 0;
+  const pageUnlockProgressPct =
+    requiredPageSeconds > 0
+      ? Math.min(100, Math.round((pageActiveSec / requiredPageSeconds) * 100))
+      : 100;
+
   const completionCheck = isEndOfBook
     ? evaluateBookCompletion({
         progressPercent: 100,
@@ -675,18 +856,30 @@ export const ReaderModal: React.FC = () => {
         fastTurnsCount: currentBookProgress?.fastTurnsCount || 0,
         avgSecondsPerPage: currentBookProgress?.avgSecondsPerPage || 0,
         minSecondsPerPage: currentBookProgress?.minSecondsPerPage ?? null,
+        currentChapter: activeChapterIndex,
+        currentPage,
+        totalBookPages: bookVolumeStats.mainContentPages,
+        totalBookChapters: totalChapters,
       })
     : null;
   const studentAgeGroup = getAgeGroup(student?.gradeClass);
   const studentPoints = calculateStudentPoints(
-    Object.values(readingProgress).map((p) => ({
-      progressPercent: p.percent || 0,
-      readingSeconds: p.readingSeconds || 0,
-      pagesTurned: p.pagesTurned || 0,
-      fastTurnsCount: p.fastTurnsCount || 0,
-      avgSecondsPerPage: p.avgSecondsPerPage || 0,
-      minSecondsPerPage: p.minSecondsPerPage ?? null,
-    })),
+    Object.entries(readingProgress).map(([bId, p]) => {
+      const bMeta = bId === book.id ? book : getCachedBookById(bId);
+      return {
+        progressPercent: p.percent || 0,
+        readingSeconds: p.readingSeconds || 0,
+        pagesTurned: p.pagesTurned || 0,
+        fastTurnsCount: p.fastTurnsCount || 0,
+        avgSecondsPerPage: p.avgSecondsPerPage || 0,
+        minSecondsPerPage: p.minSecondsPerPage ?? null,
+        currentChapter: p.chapterIndex ?? null,
+        currentPage: p.pageIndex ?? null,
+        totalBookPages:
+          bId === book.id ? bookVolumeStats.mainContentPages : bMeta?.totalPages ?? null,
+        totalBookChapters: bId === book.id ? totalChapters : bMeta?.totalChapters ?? null,
+      };
+    }),
     student?.gradeClass,
     bonusPoints
   ).totalPoints;
@@ -722,6 +915,7 @@ export const ReaderModal: React.FC = () => {
     pageActiveMsRef.current = 0;
     pageLimitReachedRef.current = false;
     lastActivityAtRef.current = now;
+    setPageActiveSec(0);
 
     const windowActive =
       typeof document !== 'undefined' &&
@@ -788,6 +982,10 @@ export const ReaderModal: React.FC = () => {
       fastTurnsCount: fastTurns,
       avgSecondsPerPage: avgSec,
       minSecondsPerPage: latest?.minSecondsPerPage ?? null,
+      currentChapter: activeChapterIndex,
+      currentPage,
+      totalBookPages: bookVolumeStats.mainContentPages,
+      totalBookChapters: totalChapters,
     });
 
     if (fastPageStreakRef.current >= 3 || pace.status === 'suspicious') {
@@ -828,7 +1026,10 @@ export const ReaderModal: React.FC = () => {
 
   const handleCloseReader = () => {
     dismissLiveWarning();
+    const closedAt = new Date().toISOString();
     flushReadingMetrics(book.id);
+    markReadingClosed(book.id, closedAt);
+    syncSessionProgress(book.id, { closedAt });
     closeReader();
   };
 
@@ -839,99 +1040,25 @@ export const ReaderModal: React.FC = () => {
       return;
     }
 
-    flushReadingMetrics(book.id, { skipSync: true });
-    const chapterElapsedSec = Math.max(0.1, Math.round((chapterActiveMsRef.current / 1000) * 10) / 10);
-    const chapterChars = (currentChapter.paragraphs || []).join(' ').length;
-    const fastChapterThreshold = getFastChapterThresholdSeconds(chapterChars);
-    chapterActiveMsRef.current = 0;
-    resetPageTimerForNavigation();
-
-    if (idx > activeChapterIndex) {
-      const baselineChapter = Math.max(activeChapterIndex, maxVisitedChapterRef.current);
-      const jumpSize = idx - baselineChapter;
-      const latest = useReadingStore.getState().readingProgress[book.id];
-      const pagesTurned = latest?.pagesTurned || 0;
-
-      const isAllowedStartOrPreface = isAllowedPrefaceOrInitialStartJump({
-        targetChapterIndex: idx,
-        totalChapters,
-        mainContentStartIndex,
-        pagesTurned,
-      });
-
-      if (isAllowedStartOrPreface) {
-        // Пропуск предисловия или выбор начальной главы в начале книги не считается нарушением
-        maxVisitedChapterRef.current = Math.max(maxVisitedChapterRef.current, idx);
-        fastChapterStreakRef.current = 0;
-      } else if (jumpSize >= 2) {
-        chapterSkipCountRef.current += 1;
-        const readingSec = latest?.readingSeconds || 0;
-        const effectiveTotalChapters = Math.max(1, totalChapters - mainContentStartIndex);
-        const effectiveTargetChapter = Math.max(0, idx - mainContentStartIndex);
-        const approxPercent = Math.round(
-          ((effectiveTargetChapter + 1) / effectiveTotalChapters) * 100
-        );
-        const shouldSendMessage =
-          jumpSize >= 3 ||
-          chapterSkipCountRef.current >= 2 ||
-          (approxPercent >= 25 && readingSec < 60);
-
-        showLiveWarning(
-          {
-            severity: shouldSendMessage ? 'danger' : 'warning',
-            title: 'Замечен перескок по главам',
-            message: `Ты перешёл(ла) с главы ${activeChapterIndex + 1} сразу на главу ${idx + 1}. Пропущенные главы не засчитываются — читай книгу по порядку.`,
-          },
-          shouldSendMessage ? 12000 : 9000
-        );
-
-        if (shouldSendMessage) {
-          dispatchProfileAutoWarning({
-            reason: 'chapter_skip',
-            fromChapter: activeChapterIndex + 1,
-            toChapter: idx + 1,
-            readingSeconds: readingSec,
-          });
-        }
-      } else if (idx === activeChapterIndex + 1) {
-        maxVisitedChapterRef.current = Math.max(maxVisitedChapterRef.current, idx);
-        if (activeChapterIndex < mainContentStartIndex) {
-          // Переход из предисловия не считается быстрым пролистыванием
-          fastChapterStreakRef.current = 0;
-        } else if (chapterElapsedSec < fastChapterThreshold) {
-          fastChapterStreakRef.current += 1;
-          if (fastChapterStreakRef.current >= 3) {
-            showLiveWarning(
-              {
-                severity: 'danger',
-                title: 'Слишком быстрое перелистывание глав',
-                message: `Ты переключил(а) ${fastChapterStreakRef.current} главы подряд за слишком короткое время. Читай главы целиком, чтобы чтение засчиталось.`,
-              },
-              12000
-            );
-            dispatchProfileAutoWarning({
-              reason: 'fast_chapters',
-              fastStreak: fastChapterStreakRef.current,
-              readingSeconds: useReadingStore.getState().readingProgress[book.id]?.readingSeconds || 0,
-            });
-          } else if (fastChapterStreakRef.current === 2) {
-            showLiveWarning(
-              {
-                severity: 'warning',
-                title: 'Слишком быстрый переход между главами',
-                message:
-                  'Ты переключаешь главы слишком быстро. Прочитай текущую главу внимательно перед переходом дальше.',
-              },
-              8000
-            );
-          }
-        } else {
-          fastChapterStreakRef.current = 0;
-        }
-      }
-    } else {
-      fastChapterStreakRef.current = 0;
+    // Вариант А: строгая последовательность глав.
+    // Вперёд можно переходить только в пределах уже открытых глав (и пропускать предисловия).
+    if (idx > maxSelectableChapter) {
+      chapterSkipCountRef.current += 1;
+      showLiveWarning(
+        {
+          severity: 'warning',
+          title: `Глава #${idx + 1} пока закрыта`,
+          message: `Главы открываются последовательно по мере чтения. Дочитайте главу #${maxSelectableChapter + 1} до конца, чтобы перейти дальше.`,
+        },
+        7000
+      );
+      return;
     }
+
+    flushReadingMetrics(book.id, { skipSync: true });
+    chapterActiveMsRef.current = 0;
+    fastChapterStreakRef.current = 0;
+    resetPageTimerForNavigation();
 
     setChapterIndex(idx);
     setCurrentPage(0);
@@ -1133,12 +1260,25 @@ export const ReaderModal: React.FC = () => {
 
     resetPageTimerForNavigation();
     if (kind === 'next_chapter') {
+      const nextCh = Math.min(totalChapters - 1, activeChapterIndex + 1);
       chapterActiveMsRef.current = 0;
-      setChapterIndex(activeChapterIndex + 1);
+      if (nextCh > maxUnlockedChapter) {
+        setMaxUnlockedChapter(nextCh);
+        setMaxUnlockedPage(0);
+      }
+      setChapterIndex(nextCh);
       setCurrentPage(0);
       setShowMobileToc(false);
     } else {
-      setCurrentPage((prev) => Math.min(totalPages - 1, prev + 1));
+      const nextPg = Math.min(totalPages - 1, currentPage + 1);
+      if (
+        activeChapterIndex > maxUnlockedChapter ||
+        (activeChapterIndex === maxUnlockedChapter && nextPg > maxUnlockedPage)
+      ) {
+        setMaxUnlockedChapter(activeChapterIndex);
+        setMaxUnlockedPage(nextPg);
+      }
+      setCurrentPage(nextPg);
     }
   };
 
@@ -1187,8 +1327,37 @@ export const ReaderModal: React.FC = () => {
     setCurrentPage((prev) => Math.max(0, prev - 1));
   };
 
+  const getCurrentPageLiveSeconds = () => {
+    const now = performance.now();
+    let liveSlice = 0;
+    if (activeSinceRef.current !== null && !activeCheckRef.current && !pageLimitReachedRef.current) {
+      const afkCapEnd =
+        lastActivityAtRef.current > 0
+          ? Math.min(now, lastActivityAtRef.current + AFK_PAUSE_TIMEOUT_MS)
+          : now;
+      liveSlice = Math.max(0, afkCapEnd - activeSinceRef.current);
+    }
+    return (pageActiveMsRef.current + liveSlice) / 1000;
+  };
+
   const handleNextPage = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (activeCheckRef.current) return;
+
+    if (requiresReadTimer) {
+      const liveSec = getCurrentPageLiveSeconds();
+      if (liveSec < requiredPageSeconds - 0.15) {
+        const left = Math.max(1, Math.ceil(requiredPageSeconds - liveSec));
+        showLiveWarning(
+          {
+            severity: 'warning',
+            title: 'Сначала дочитай страницу',
+            message: `Переход на следующую страницу откроется через ${left} сек. Читай текст внимательно.`,
+          },
+          4000
+        );
+        return;
+      }
+    }
 
     const pageKey = `${activeChapterIndex}:${currentPage}`;
     const alreadyCredited = isPageAlreadyCredited(book.id, activeChapterIndex, currentPage);
@@ -1234,6 +1403,22 @@ export const ReaderModal: React.FC = () => {
 
   const handleNextChapter = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (activeCheckRef.current) return;
+
+    if (requiresReadTimer) {
+      const liveSec = getCurrentPageLiveSeconds();
+      if (liveSec < requiredPageSeconds - 0.15) {
+        const left = Math.max(1, Math.ceil(requiredPageSeconds - liveSec));
+        showLiveWarning(
+          {
+            severity: 'warning',
+            title: 'Сначала дочитай страницу',
+            message: `Переход к следующей главе откроется через ${left} сек. Читай текст внимательно.`,
+          },
+          4000
+        );
+        return;
+      }
+    }
 
     const pageKey = `${activeChapterIndex}:${currentPage}`;
     const alreadyCredited = isPageAlreadyCredited(book.id, activeChapterIndex, currentPage);
@@ -1415,19 +1600,31 @@ export const ReaderModal: React.FC = () => {
             {filteredChapters.map((ch) => {
               const isSelected = ch.index === activeChapterIndex;
               const isFrontMatter = frontMatterInfo.frontMatterIndices.has(ch.index);
+              const isLockedChapter = ch.index > maxSelectableChapter;
               return (
                 <button
                   key={ch.index}
+                  type="button"
                   onClick={() => handleSelectChapter(ch.index)}
+                  title={
+                    isLockedChapter
+                      ? `Закрыто: сначала дочитайте главу #${maxSelectableChapter + 1}`
+                      : ch.title
+                  }
                   className={`w-full text-left px-3 py-2.5 rounded-xl text-xs transition-all flex items-center justify-between gap-2 ${
                     isSelected
                       ? 'bg-indigo-600 text-white font-bold shadow-sm'
-                      : isFrontMatter
-                        ? 'hover:bg-black/5 dark:hover:bg-white/5 opacity-65'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5 opacity-80'
+                      : isLockedChapter
+                        ? 'opacity-45 cursor-not-allowed bg-black/[0.02] dark:bg-white/[0.02]'
+                        : isFrontMatter
+                          ? 'hover:bg-black/5 dark:hover:bg-white/5 opacity-65'
+                          : 'hover:bg-black/5 dark:hover:bg-white/5 opacity-85'
                   }`}
                 >
-                  <span className="truncate">{ch.title}</span>
+                  <span className="truncate flex items-center gap-1.5 min-w-0">
+                    {isLockedChapter && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
+                    <span className="truncate">{ch.title}</span>
+                  </span>
                   <span className="flex items-center gap-1.5 shrink-0">
                     {isFrontMatter && (
                       <span
@@ -1550,11 +1747,41 @@ export const ReaderModal: React.FC = () => {
               hasNextChapter ? (
                 <button
                   onClick={handleNextChapter}
-                  disabled={Boolean(activeCheck)}
-                  className="px-4 sm:px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 shadow-md transition-all"
+                  disabled={Boolean(activeCheck) || isAdvanceLocked}
+                  title={
+                    isAdvanceLocked
+                      ? `Переход к следующей главе откроется через ${remainingReadSec} сек`
+                      : 'Перейти к следующей главе'
+                  }
+                  className={`relative overflow-hidden px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-all ${
+                    isAdvanceLocked
+                      ? 'bg-gray-200 dark:bg-white/10 text-gray-600 dark:text-gray-300 cursor-not-allowed'
+                      : 'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white'
+                  }`}
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>След. глава →</span>
+                  {isAdvanceLocked && (
+                    <span
+                      className="absolute inset-y-0 left-0 bg-emerald-500/20 transition-all duration-200 pointer-events-none"
+                      style={{ width: `${pageUnlockProgressPct}%` }}
+                    />
+                  )}
+                  <span className="relative flex items-center gap-1.5">
+                    {isAdvanceLocked ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {timerPauseReason === 'blur'
+                            ? `Пауза · ${remainingReadSec} с`
+                            : `Дочитай стр. · ${remainingReadSec} с`}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>След. глава →</span>
+                      </>
+                    )}
+                  </span>
                 </button>
               ) : completionCheck && !completionCheck.counted ? (
                 <span className="px-3 py-1.5 rounded-xl bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-xs font-bold inline-flex items-center gap-1.5">
@@ -1567,12 +1794,43 @@ export const ReaderModal: React.FC = () => {
             ) : (
               <button
                 onClick={handleNextPage}
-                disabled={Boolean(activeCheck)}
-                className="px-4 sm:px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 shadow-md transition-all"
+                disabled={Boolean(activeCheck) || isAdvanceLocked}
+                title={
+                  isAdvanceLocked
+                    ? `Следующая страница откроется через ${remainingReadSec} сек`
+                    : 'Перейти на следующую страницу'
+                }
+                className={`relative overflow-hidden px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-all ${
+                  isAdvanceLocked
+                    ? 'bg-gray-200 dark:bg-white/10 text-gray-600 dark:text-gray-300 cursor-not-allowed'
+                    : 'bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white'
+                }`}
               >
-                <span className="hidden sm:inline">Следующая страница</span>
-                <span className="sm:hidden">Вперед</span>
-                <ChevronRight className="w-4 h-4" />
+                {isAdvanceLocked && (
+                  <span
+                    className="absolute inset-y-0 left-0 bg-indigo-500/20 transition-all duration-200 pointer-events-none"
+                    style={{ width: `${pageUnlockProgressPct}%` }}
+                  />
+                )}
+                <span className="relative flex items-center gap-1">
+                  {isAdvanceLocked ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">
+                        {timerPauseReason === 'blur'
+                          ? `Вернись на вкладку (${remainingReadSec} с)`
+                          : `Читайте страницу… ${remainingReadSec} с`}
+                      </span>
+                      <span className="sm:hidden">{remainingReadSec} с</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="hidden sm:inline">Следующая страница</span>
+                      <span className="sm:hidden">Вперед</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </>
+                  )}
+                </span>
               </button>
             )}
           </footer>

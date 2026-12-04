@@ -8,9 +8,11 @@ import {
 } from '@/lib/bookPagination';
 import {
   POINTS_PER_HONEST_PAGE,
+  calculateSingleBookPoints,
   getAgeGroup,
   getAgeGroupMeta,
 } from '@/lib/gamification';
+import type { ReadingMetricsSnapshot } from '@/lib/readingMetrics';
 import {
   evaluateBookCompletion,
   evaluateReadingPace,
@@ -53,32 +55,18 @@ interface AdminProgressEditorModalProps {
   onSaved: () => Promise<void> | void;
 }
 
-function calcBookPoints(
-  metrics: {
-    progressPercent: number;
-    readingSeconds: number;
-    pagesTurned: number;
-    fastTurnsCount: number;
-    avgSecondsPerPage: number;
-    minSecondsPerPage: number | null;
-  },
-  completionBonus: number
-) {
-  const honestPages = Math.max(0, metrics.pagesTurned - Math.min(metrics.pagesTurned, metrics.fastTurnsCount));
-  const pagePoints = honestPages * POINTS_PER_HONEST_PAGE;
+function calcBookPoints(metrics: ReadingMetricsSnapshot, completionBonus: number) {
   const pace = evaluateReadingPace(metrics);
   const completion = evaluateBookCompletion(metrics);
-  const completedCounted =
-    pace.status !== 'suspicious' && metrics.progressPercent >= 95 && completion.counted;
-  const completionPoints = completedCounted ? completionBonus : 0;
+  const single = calculateSingleBookPoints(metrics, completionBonus);
   return {
-    honestPages,
-    pagePoints,
-    completionPoints,
-    totalBookPoints: pagePoints + completionPoints,
+    honestPages: single.honestPages,
+    pagePoints: single.pagePoints,
+    completionPoints: single.completionPoints,
+    totalBookPoints: single.totalBookPoints,
     pace,
     completion,
-    completedCounted,
+    completedCounted: single.completedCounted,
   };
 }
 
@@ -339,10 +327,26 @@ export const AdminProgressEditorModal: React.FC<AdminProgressEditorModalProps> =
           fastTurnsCount: safeFastTurns,
           avgSecondsPerPage: parsedAvg,
           minSecondsPerPage: parsedMin,
+          currentChapter: Math.max(0, Math.trunc(chapterNum || 1) - 1),
+          currentPage: Math.max(0, Math.trunc(pageNum || 1) - 1),
+          totalBookPages: bookStats?.mainContentPages ?? null,
+          totalBookChapters: bookStats?.totalChapters ?? null,
+          expectedTurnsToPosition: bookStats?.turnsFromMainStart ?? null,
         },
         ageMeta.completionBonus
       ),
-    [progressPercent, totalReadingSeconds, safePagesTurned, safeFastTurns, parsedAvg, parsedMin, ageMeta.completionBonus]
+    [
+      progressPercent,
+      totalReadingSeconds,
+      safePagesTurned,
+      safeFastTurns,
+      parsedAvg,
+      parsedMin,
+      chapterNum,
+      pageNum,
+      bookStats,
+      ageMeta.completionBonus,
+    ]
   );
 
   const previousBookPoints = useMemo(() => {
@@ -359,10 +363,14 @@ export const AdminProgressEditorModal: React.FC<AdminProgressEditorModalProps> =
           prevRow.min_seconds_per_page !== null && prevRow.min_seconds_per_page !== undefined
             ? Number(prevRow.min_seconds_per_page)
             : null,
+        currentChapter: Number(prevRow.current_chapter || 0),
+        currentPage: Number(prevRow.current_page || 0),
+        totalBookPages: bookStats?.mainContentPages ?? null,
+        totalBookChapters: bookStats?.totalChapters ?? null,
       },
       ageMeta.completionBonus
     ).totalBookPoints;
-  }, [selectedBookId, existingByBookId, ageMeta.completionBonus]);
+  }, [selectedBookId, existingByBookId, bookStats, ageMeta.completionBonus]);
 
   const pointsDiff = previewPoints.totalBookPoints - previousBookPoints;
 
@@ -376,6 +384,8 @@ export const AdminProgressEditorModal: React.FC<AdminProgressEditorModalProps> =
     setIsSaving(true);
     setErrorMsg('');
     try {
+      const prevRow = existingByBookId[selectedBookId] || null;
+      const safePercent = Math.max(0, Math.min(100, Math.trunc(progressPercent || 0)));
       const res = await fetch('/api/student-progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -384,13 +394,21 @@ export const AdminProgressEditorModal: React.FC<AdminProgressEditorModalProps> =
           bookId: selectedBookId,
           currentChapter: Math.max(0, Math.trunc(chapterNum) - 1),
           currentPage: Math.max(0, Math.trunc(pageNum) - 1),
-          progressPercent: Math.max(0, Math.min(100, Math.trunc(progressPercent || 0))),
+          progressPercent: safePercent,
           readingSeconds: totalReadingSeconds,
           pagesTurned: safePagesTurned,
           fastTurnsCount: safeFastTurns,
           avgSecondsPerPage: parsedAvg,
           minSecondsPerPage: parsedMin,
           isBookmarked,
+          lastReadAt: prevRow?.last_read_at || new Date().toISOString(),
+          startedAt: prevRow?.started_at ?? undefined,
+          lastOpenedAt: prevRow?.last_opened_at ?? undefined,
+          lastClosedAt: prevRow?.last_closed_at ?? undefined,
+          completedAt:
+            safePercent >= 95 && previewPoints.completedCounted
+              ? prevRow?.completed_at || new Date().toISOString()
+              : prevRow?.completed_at ?? null,
           notifyStudent,
           notifyReason: notifyReason.trim(),
           bookTitle: selectedBookMeta?.title || selectedBookId,

@@ -7,6 +7,7 @@ import { useReadingStore } from '@/store/useReadingStore';
 import { supabase } from '@/lib/supabase';
 import { Book } from '@/types/book';
 import { calculateStudentPoints, getAgeGroup, getStudentRank } from '@/lib/gamification';
+import { getCachedBookById } from '@/lib/booksService';
 import { fetchBooksMetadata, getCachedBooks, selectFeaturedBook } from '@/lib/booksService';
 
 interface QuoteItem {
@@ -91,14 +92,21 @@ export const HeroBento: React.FC = () => {
 
   const studentPoints = student
     ? calculateStudentPoints(
-        Object.values(readingProgress).map((p) => ({
-          progressPercent: p.percent || 0,
-          readingSeconds: p.readingSeconds || 0,
-          pagesTurned: p.pagesTurned || 0,
-          fastTurnsCount: p.fastTurnsCount || 0,
-          avgSecondsPerPage: p.avgSecondsPerPage || 0,
-          minSecondsPerPage: p.minSecondsPerPage ?? null,
-        })),
+        Object.entries(readingProgress).map(([bookId, p]) => {
+          const bookMeta = getCachedBookById(bookId);
+          return {
+            progressPercent: p.percent || 0,
+            readingSeconds: p.readingSeconds || 0,
+            pagesTurned: p.pagesTurned || 0,
+            fastTurnsCount: p.fastTurnsCount || 0,
+            avgSecondsPerPage: p.avgSecondsPerPage || 0,
+            minSecondsPerPage: p.minSecondsPerPage ?? null,
+            currentChapter: p.chapterIndex ?? null,
+            currentPage: p.pageIndex ?? null,
+            totalBookPages: bookMeta?.totalPages ?? null,
+            totalBookChapters: bookMeta?.totalChapters ?? null,
+          };
+        }),
         student.gradeClass,
         bonusPoints
       ).totalPoints

@@ -40,6 +40,10 @@ export interface Book {
   audioSample: string;
   isFeatured?: boolean;
   createdAt?: string;
+  /** Кэшированное число страниц основного текста книги (если сохранено в БД или подсчитано из глав) */
+  totalPages?: number | null;
+  /** Кэшированное число глав книги */
+  totalChapters?: number | null;
   chaptersLoaded?: boolean;
   chapters: Chapter[];
 }

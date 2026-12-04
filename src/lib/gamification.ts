@@ -451,6 +451,88 @@ export function getFrameRewardById(frameId?: string | null): UnlockableReward | 
 
 export const POINTS_PER_HONEST_PAGE = 3;
 
+export interface SingleBookPointsResult {
+  honestPages: number;
+  ignoredPages: number;
+  pagePoints: number;
+  completionPoints: number;
+  totalBookPoints: number;
+  completedCounted: boolean;
+  isSuspicious: boolean;
+}
+
+/**
+ * Расчёт баллов за одну книгу по актуальным правилам античита.
+ * Подозрительные книги (перескок глав / пролистывание / нереальное время) дают 0 баллов.
+ */
+export function calculateSingleBookPoints(
+  item: ReadingMetricsSnapshot,
+  completionBonus: number
+): SingleBookPointsResult {
+  const turns = Math.max(0, Number(item.pagesTurned || 0));
+  const fast = Math.min(turns, Math.max(0, Number(item.fastTurnsCount || 0)));
+  const percent = Math.max(0, Number(item.progressPercent || 0));
+
+  const pace = evaluateReadingPace(item);
+  const completion = evaluateBookCompletion(item);
+
+  if (pace.status === 'suspicious') {
+    return {
+      honestPages: 0,
+      ignoredPages: turns,
+      pagePoints: 0,
+      completionPoints: 0,
+      totalBookPoints: 0,
+      completedCounted: false,
+      isSuspicious: true,
+    };
+  }
+
+  const honestPages = Math.max(0, turns - fast);
+  const pagePoints = honestPages * POINTS_PER_HONEST_PAGE;
+  const completedCounted = percent >= 95 && completion.counted;
+  const completionPoints = completedCounted ? completionBonus : 0;
+
+  return {
+    honestPages,
+    ignoredPages: fast,
+    pagePoints,
+    completionPoints,
+    totalBookPoints: pagePoints + completionPoints,
+    completedCounted,
+    isSuspicious: false,
+  };
+}
+
+/**
+ * Расчёт баллов по прежним мягким правилам (до усиления античита) —
+ * используется в «Аудите накруток», чтобы показать, сколько лишних баллов давала запись.
+ */
+export function calculateLegacyBookPoints(
+  item: ReadingMetricsSnapshot,
+  completionBonus: number
+): number {
+  const seconds = Math.max(0, Number(item.readingSeconds || 0));
+  const turns = Math.max(0, Number(item.pagesTurned || 0));
+  const fast = Math.min(turns, Math.max(0, Number(item.fastTurnsCount || 0)));
+  const avg = Math.max(0, Number(item.avgSecondsPerPage || 0));
+  const percent = Math.max(0, Number(item.progressPercent || 0));
+  const fastRatio = turns > 0 ? fast / turns : 0;
+
+  const honestPages = Math.max(0, turns - fast);
+  const pagePoints = honestPages * POINTS_PER_HONEST_PAGE;
+
+  const legacySuspicious =
+    (turns >= 3 && fast >= 3 && fastRatio >= 0.4) ||
+    (turns >= 3 && avg > 0 && avg < 10) ||
+    (percent >= 25 && seconds < 60 && turns <= 2);
+
+  const legacyCompletionCounted = !legacySuspicious && seconds >= 90 && percent >= 95;
+  const completionPoints = legacyCompletionCounted ? completionBonus : 0;
+
+  return pagePoints + completionPoints;
+}
+
 /**
  * Честный расчёт баллов на основе реального прогресса чтения (Вариант А).
  * Само по себе время на открытой вкладке баллов НЕ даёт (защита от AFK-накрутки) —
@@ -473,19 +555,14 @@ export function calculateStudentPoints(
 
   for (const item of entries) {
     const sec = Math.max(0, Number(item.readingSeconds || 0));
-    const turns = Math.max(0, Number(item.pagesTurned || 0));
-    const fast = Math.min(turns, Math.max(0, Number(item.fastTurnsCount || 0)));
-    const percent = Math.max(0, Number(item.progressPercent || 0));
-
     totalReadingSeconds += sec;
-    honestPagesCount += Math.max(0, turns - fast);
-    fastPagesIgnored += fast;
 
-    const pace = evaluateReadingPace(item);
-    const completion = evaluateBookCompletion(item);
-    if (pace.status === 'suspicious') {
+    const single = calculateSingleBookPoints(item, completionBonus);
+    honestPagesCount += single.honestPages;
+    fastPagesIgnored += single.ignoredPages;
+    if (single.isSuspicious) {
       suspiciousBooksCount += 1;
-    } else if (percent >= 95 && completion.counted) {
+    } else if (single.completedCounted) {
       honestCompletedBooks += 1;
     }
   }

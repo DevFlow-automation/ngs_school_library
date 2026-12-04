@@ -71,6 +71,8 @@ export interface BookPositionStats {
   totalChapters: number;
   chapterPageCounts: number[];
   totalPagesInBook: number;
+  mainContentStartIndex: number;
+  mainContentPages: number;
   clampedChapterIndex: number;
   clampedPageIndex: number;
   pagesInCurrentChapter: number;
@@ -78,7 +80,90 @@ export interface BookPositionStats {
   cumulativePageNumber: number;
   /** Сколько перелистываний нужно, чтобы дойти с начала книги до этой позиции */
   turnsToReachPosition: number;
+  /** Сколько перелистываний нужно от начала основного текста (без предисловий) до текущей позиции */
+  turnsFromMainStart: number;
   calculatedPercent: number;
+}
+
+export interface BookVolumeStats {
+  totalChapters: number;
+  mainContentStartIndex: number;
+  mainContentChapters: number;
+  chapterPageCounts: number[];
+  totalPagesInBook: number;
+  mainContentPages: number;
+}
+
+export function computeBookVolumeStats(chapters?: Chapter[] | null): BookVolumeStats {
+  const safeChapters = chapters && chapters.length > 0 ? chapters : [];
+  const chapterPageCounts =
+    safeChapters.length > 0 ? safeChapters.map((ch) => getChapterPageCount(ch)) : [1];
+  const totalChapters = chapterPageCounts.length;
+  const totalPagesInBook = chapterPageCounts.reduce((acc, n) => acc + n, 0);
+  const { mainContentStartIndex } = getBookFrontMatterInfo(safeChapters);
+  const clampedStart = Math.max(0, Math.min(totalChapters - 1, mainContentStartIndex));
+
+  let mainContentPages = 0;
+  for (let i = clampedStart; i < totalChapters; i++) {
+    mainContentPages += chapterPageCounts[i] || 1;
+  }
+
+  return {
+    totalChapters,
+    mainContentStartIndex: clampedStart,
+    mainContentChapters: Math.max(1, totalChapters - clampedStart),
+    chapterPageCounts,
+    totalPagesInBook,
+    mainContentPages: Math.max(1, mainContentPages),
+  };
+}
+
+/**
+ * Вычисляет честную позицию (главу, страницу и %) исходя из числа реально прочитанных страниц
+ * от начала основного текста книги (используется при откате накрученного прогресса).
+ */
+export function resolvePositionFromHonestPages(
+  chapters: Chapter[],
+  honestPages: number
+): { chapterIndex: number; pageIndex: number; progressPercent: number } {
+  const volume = computeBookVolumeStats(chapters);
+  const safeHonest = Math.max(0, Math.trunc(honestPages || 0));
+
+  let chapterIndex = volume.mainContentStartIndex;
+  let pageIndex = 0;
+  let remaining = safeHonest;
+
+  for (let i = volume.mainContentStartIndex; i < volume.totalChapters; i++) {
+    const pagesInCh = volume.chapterPageCounts[i] || 1;
+    if (remaining < pagesInCh) {
+      chapterIndex = i;
+      pageIndex = remaining;
+      remaining = 0;
+      break;
+    }
+    remaining -= pagesInCh;
+    chapterIndex = i;
+    pageIndex = pagesInCh - 1;
+  }
+
+  const pagesInTargetCh = volume.chapterPageCounts[chapterIndex] || 1;
+  const rawPercent = computeProgressPercent(
+    chapterIndex,
+    pageIndex,
+    volume.totalChapters,
+    pagesInTargetCh,
+    volume.mainContentStartIndex
+  );
+
+  // При откате до честных страниц не даём случайные 95–100%, если книга реально не дочитана
+  const progressPercent =
+    safeHonest === 0
+      ? 0
+      : safeHonest < Math.ceil(volume.mainContentPages * 0.9)
+      ? Math.min(94, rawPercent)
+      : rawPercent;
+
+  return { chapterIndex, pageIndex, progressPercent };
 }
 
 export function computeBookPositionStats(
@@ -86,10 +171,8 @@ export function computeBookPositionStats(
   chapterIndex: number,
   pageIndex: number
 ): BookPositionStats {
-  const chapterPageCounts =
-    chapters.length > 0 ? chapters.map((ch) => getChapterPageCount(ch)) : [1];
-  const totalChapters = chapterPageCounts.length;
-  const totalPagesInBook = chapterPageCounts.reduce((acc, n) => acc + n, 0);
+  const volume = computeBookVolumeStats(chapters);
+  const { chapterPageCounts, totalChapters, totalPagesInBook, mainContentStartIndex, mainContentPages } = volume;
 
   const clampedChapterIndex = Math.max(
     0,
@@ -106,9 +189,17 @@ export function computeBookPositionStats(
     pagesBeforeChapter += chapterPageCounts[i];
   }
 
-  const { mainContentStartIndex } = getBookFrontMatterInfo(chapters);
+  let pagesBeforeMainStart = 0;
+  for (let i = 0; i < mainContentStartIndex; i++) {
+    pagesBeforeMainStart += chapterPageCounts[i];
+  }
+
   const cumulativePageNumber = pagesBeforeChapter + clampedPageIndex + 1;
   const turnsToReachPosition = Math.max(0, cumulativePageNumber - 1);
+  const turnsFromMainStart =
+    clampedChapterIndex < mainContentStartIndex
+      ? 0
+      : Math.max(0, pagesBeforeChapter - pagesBeforeMainStart + clampedPageIndex);
   const calculatedPercent = computeProgressPercent(
     clampedChapterIndex,
     clampedPageIndex,
@@ -121,11 +212,14 @@ export function computeBookPositionStats(
     totalChapters,
     chapterPageCounts,
     totalPagesInBook,
+    mainContentStartIndex,
+    mainContentPages,
     clampedChapterIndex,
     clampedPageIndex,
     pagesInCurrentChapter,
     cumulativePageNumber,
     turnsToReachPosition,
+    turnsFromMainStart,
     calculatedPercent,
   };
 }

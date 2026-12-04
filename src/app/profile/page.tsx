@@ -236,6 +236,10 @@ export default function StudentProfilePage() {
           fastTurnsCount: item.progress.fastTurnsCount || 0,
           avgSecondsPerPage: item.progress.avgSecondsPerPage || 0,
           minSecondsPerPage: item.progress.minSecondsPerPage ?? null,
+          currentChapter: item.progress.chapterIndex ?? null,
+          currentPage: item.progress.pageIndex ?? null,
+          totalBookPages: item.book?.totalPages ?? null,
+          totalBookChapters: item.book?.totalChapters ?? null,
         }).counted;
       }).length,
     [readingEntries]
@@ -249,13 +253,17 @@ export default function StudentProfilePage() {
   const pointsBreakdown = useMemo(
     () =>
       calculateStudentPoints(
-        readingEntries.map(({ progress }) => ({
+        readingEntries.map(({ progress, book }) => ({
           progressPercent: progress.percent || 0,
           readingSeconds: progress.readingSeconds || 0,
           pagesTurned: progress.pagesTurned || 0,
           fastTurnsCount: progress.fastTurnsCount || 0,
           avgSecondsPerPage: progress.avgSecondsPerPage || 0,
           minSecondsPerPage: progress.minSecondsPerPage ?? null,
+          currentChapter: progress.chapterIndex ?? null,
+          currentPage: progress.pageIndex ?? null,
+          totalBookPages: book?.totalPages ?? null,
+          totalBookChapters: book?.totalChapters ?? null,
         })),
         student?.gradeClass,
         bonusPoints
@@ -590,6 +598,10 @@ export default function StudentProfilePage() {
                         fastTurnsCount: progress.fastTurnsCount || 0,
                         avgSecondsPerPage: progress.avgSecondsPerPage || 0,
                         minSecondsPerPage: progress.minSecondsPerPage ?? null,
+                        currentChapter: progress.chapterIndex ?? null,
+                        currentPage: progress.pageIndex ?? null,
+                        totalBookPages: book?.totalPages ?? null,
+                        totalBookChapters: book?.totalChapters ?? null,
                       });
                       const isRejectedCompletion =
                         (rawPercent >= 94 || Boolean(progress.completionRejectedReason)) &&
