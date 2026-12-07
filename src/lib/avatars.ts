@@ -156,7 +156,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Великий мыслитель и автор эпопей • золотой том и лавры',
     category: 'writers',
     rarity: 'rare',
-    pointsByAge: { junior: 800, middle: 950, senior: 1150 },
+    pointsByAge: { junior: 1100, middle: 1300, senior: 1500 },
   },
   {
     id: 'arcane_mage',
@@ -165,7 +165,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Хранитель тайных фолиантов с парящей рунической книгой',
     category: 'games',
     rarity: 'epic',
-    pointsByAge: { junior: 1150, middle: 1350, senior: 1600 },
+    pointsByAge: { junior: 1900, middle: 2200, senior: 2500 },
   },
   {
     id: 'writer_verne',
@@ -174,7 +174,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Пионер научной фантастики • компас, глобус и звёздный дирижабль',
     category: 'writers',
     rarity: 'epic',
-    pointsByAge: { junior: 1550, middle: 1800, senior: 2150 },
+    pointsByAge: { junior: 2900, middle: 3300, senior: 3700 },
   },
   {
     id: 'mecha_pilot',
@@ -183,7 +183,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Футуристичный меха-шлем с голографическим визором',
     category: 'games',
     rarity: 'epic',
-    pointsByAge: { junior: 2000, middle: 2350, senior: 2750 },
+    pointsByAge: { junior: 3900, middle: 4400, senior: 4900 },
   },
   {
     id: 'phoenix_guardian',
@@ -192,7 +192,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Огненный феникс с золотыми крыльями — венец II этапа',
     category: 'exclusive',
     rarity: 'premium',
-    pointsByAge: { junior: 2500, middle: 2900, senior: 3400 },
+    pointsByAge: { junior: 5000, middle: 5500, senior: 6000 },
   },
 
   // === III ЭТАП — ЗАЛ ЛЕГЕНД ===
@@ -203,7 +203,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Неоновый шлем самурая с золотым полумесяцем III этапа',
     category: 'games',
     rarity: 'premium',
-    pointsByAge: { junior: 3200, middle: 3700, senior: 4300 },
+    pointsByAge: { junior: 7000, middle: 7500, senior: 8000 },
   },
   {
     id: 'celestial_owl',
@@ -212,7 +212,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Золотая сова мудрости под звёздным куполом великой библиотеки',
     category: 'writers',
     rarity: 'premium',
-    pointsByAge: { junior: 4000, middle: 4700, senior: 5500 },
+    pointsByAge: { junior: 9500, middle: 10000, senior: 10500 },
   },
   {
     id: 'jade_legend',
@@ -221,7 +221,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Мифический нефритовый кристалл с аурой древнего дракона (III этап)',
     category: 'exclusive',
     rarity: 'legendary',
-    pointsByAge: { junior: 4900, middle: 5700, senior: 6700 },
+    pointsByAge: { junior: 12500, middle: 12800, senior: 13000 },
   },
   {
     id: 'alexandria_sovereign',
@@ -230,7 +230,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
     subtitle: 'Абсолютный легендарный артефакт Зала Легенд — высшая награда библиотеки',
     category: 'exclusive',
     rarity: 'legendary',
-    pointsByAge: { junior: 6000, middle: 7000, senior: 8000 },
+    pointsByAge: { junior: 15000, middle: 15000, senior: 15000 },
   },
 ];
 
