@@ -1,10 +1,11 @@
-import type { AgeGroup } from './gamification';
+import type { AgeGroup, ProgressionStage } from './gamification';
 
 export type AvatarRarity = 'common' | 'rare' | 'epic' | 'premium' | 'legendary';
 export type AvatarCategory = 'default' | 'games' | 'writers' | 'exclusive';
 
 export interface AvatarDefinition {
   id: string;
+  stage: ProgressionStage;
   name: string;
   subtitle: string;
   category: AvatarCategory;
@@ -64,8 +65,10 @@ export const AVATAR_RARITY_META: Record<
 };
 
 export const AVATARS_CATALOG: AvatarDefinition[] = [
+  // === I ЭТАП — ПУТЬ ЧИТАТЕЛЯ ===
   {
     id: DEFAULT_AVATAR_ID,
+    stage: 1,
     name: 'Читатель NGS',
     subtitle: 'Стартовая аватарка каждого ученика библиотеки',
     category: 'default',
@@ -74,6 +77,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'pixel_knight',
+    stage: 1,
     name: 'Пиксельный рыцарь',
     subtitle: 'Герой в воксельном шлеме из мира приключенческих игр',
     category: 'games',
@@ -82,6 +86,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'writer_pushkin',
+    stage: 1,
     name: 'А. С. Пушкин',
     subtitle: 'Классик литературы • золотое перо и лавровый венок',
     category: 'writers',
@@ -90,6 +95,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'detective_holmes',
+    stage: 1,
     name: 'Шерлок Холмс',
     subtitle: 'Мастер дедукции • шляпа детектива и лупа в ночном Лондоне',
     category: 'writers',
@@ -98,6 +104,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'cyber_gamer',
+    stage: 1,
     name: 'Кибер-геймер',
     subtitle: 'Неоновый VR-визор и геймерская гарнитура будущего',
     category: 'games',
@@ -106,6 +113,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'writer_shakespeare',
+    stage: 1,
     name: 'Уильям Шекспир',
     subtitle: 'Великий драматург • королевский медальон с пером',
     category: 'writers',
@@ -114,6 +122,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'shadow_ninja',
+    stage: 1,
     name: 'Ниндзя Тени',
     subtitle: 'Скрытный мастер клинка из аниме и экшн-игр',
     category: 'games',
@@ -122,6 +131,7 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'astro_ranger',
+    stage: 1,
     name: 'Звёздный рейнджер',
     subtitle: 'Космический исследователь с отражением галактики в шлеме',
     category: 'games',
@@ -130,19 +140,97 @@ export const AVATARS_CATALOG: AvatarDefinition[] = [
   },
   {
     id: 'gold_67',
+    stage: 1,
     name: 'Золотая 67',
     subtitle: 'Премиальный золотой герб с короной и легендарным числом 67',
     category: 'exclusive',
     rarity: 'premium',
     pointsByAge: { junior: 480, middle: 580, senior: 700 },
   },
+
+  // === II ЭТАП — МАСТЕРСТВО И УПОРСТВО ===
+  {
+    id: 'writer_tolstoy',
+    stage: 2,
+    name: 'Л. Н. Толстой',
+    subtitle: 'Великий мыслитель и автор эпопей • золотой том и лавры',
+    category: 'writers',
+    rarity: 'rare',
+    pointsByAge: { junior: 800, middle: 950, senior: 1150 },
+  },
+  {
+    id: 'arcane_mage',
+    stage: 2,
+    name: 'Архимаг книг',
+    subtitle: 'Хранитель тайных фолиантов с парящей рунической книгой',
+    category: 'games',
+    rarity: 'epic',
+    pointsByAge: { junior: 1150, middle: 1350, senior: 1600 },
+  },
+  {
+    id: 'writer_verne',
+    stage: 2,
+    name: 'Жюль Верн',
+    subtitle: 'Пионер научной фантастики • компас, глобус и звёздный дирижабль',
+    category: 'writers',
+    rarity: 'epic',
+    pointsByAge: { junior: 1550, middle: 1800, senior: 2150 },
+  },
+  {
+    id: 'mecha_pilot',
+    stage: 2,
+    name: 'Кибер-пилот',
+    subtitle: 'Футуристичный меха-шлем с голографическим визором',
+    category: 'games',
+    rarity: 'epic',
+    pointsByAge: { junior: 2000, middle: 2350, senior: 2750 },
+  },
+  {
+    id: 'phoenix_guardian',
+    stage: 2,
+    name: 'Страж Феникса',
+    subtitle: 'Огненный феникс с золотыми крыльями — венец II этапа',
+    category: 'exclusive',
+    rarity: 'premium',
+    pointsByAge: { junior: 2500, middle: 2900, senior: 3400 },
+  },
+
+  // === III ЭТАП — ЗАЛ ЛЕГЕНД ===
+  {
+    id: 'cyber_samurai',
+    stage: 3,
+    name: 'Самурай Знаний',
+    subtitle: 'Неоновый шлем самурая с золотым полумесяцем III этапа',
+    category: 'games',
+    rarity: 'premium',
+    pointsByAge: { junior: 3200, middle: 3700, senior: 4300 },
+  },
+  {
+    id: 'celestial_owl',
+    stage: 3,
+    name: 'Сова Александрии',
+    subtitle: 'Золотая сова мудрости под звёздным куполом великой библиотеки',
+    category: 'writers',
+    rarity: 'premium',
+    pointsByAge: { junior: 4000, middle: 4700, senior: 5500 },
+  },
   {
     id: 'jade_legend',
+    stage: 3,
     name: 'Нефритовая Легенда',
-    subtitle: 'Мифический нефритовый кристалл с аурой древнего дракона',
+    subtitle: 'Мифический нефритовый кристалл с аурой древнего дракона (III этап)',
     category: 'exclusive',
     rarity: 'legendary',
-    pointsByAge: { junior: 650, middle: 800, senior: 950 },
+    pointsByAge: { junior: 4900, middle: 5700, senior: 6700 },
+  },
+  {
+    id: 'alexandria_sovereign',
+    stage: 3,
+    name: 'Хранитель Вечности',
+    subtitle: 'Абсолютный легендарный артефакт Зала Легенд — высшая награда библиотеки',
+    category: 'exclusive',
+    rarity: 'legendary',
+    pointsByAge: { junior: 6000, middle: 7000, senior: 8000 },
   },
 ];
 

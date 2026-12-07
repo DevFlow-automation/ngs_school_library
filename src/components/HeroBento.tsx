@@ -6,7 +6,7 @@ import { Sparkles, Bookmark, BookOpen, Trophy, RefreshCw, User, Bell, Loader2 } 
 import { useReadingStore } from '@/store/useReadingStore';
 import { supabase } from '@/lib/supabase';
 import { Book } from '@/types/book';
-import { calculateStudentPoints, getAgeGroup, getStudentRank } from '@/lib/gamification';
+import { STAGE_META, calculateStudentPoints, getAgeGroup, getStudentRank } from '@/lib/gamification';
 import { getCachedBookById } from '@/lib/booksService';
 import { fetchBooksMetadata, getCachedBooks, selectFeaturedBook } from '@/lib/booksService';
 
@@ -256,9 +256,18 @@ export const HeroBento: React.FC = () => {
             )}
           </div>
 
-          <h3 className="text-lg font-bold text-[#191C20] dark:text-[#E2E2E9] mb-1">
-            {studentRank ? studentRank.current.title : 'Читательский дневник'}
-          </h3>
+          <div className="flex items-center gap-1.5 flex-wrap mb-1">
+            <h3 className="text-lg font-bold text-[#191C20] dark:text-[#E2E2E9]">
+              {studentRank ? studentRank.current.title : 'Читательский дневник'}
+            </h3>
+            {studentRank && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${STAGE_META[studentRank.current.stage].badgeClass}`}
+              >
+                {STAGE_META[studentRank.current.stage].shortLabel}
+              </span>
+            )}
+          </div>
           <p className="text-xs text-[#74777F] dark:text-[#90939C] mb-4">
             {studentRank
               ? studentRank.next

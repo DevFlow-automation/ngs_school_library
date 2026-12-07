@@ -10,7 +10,11 @@ export type ReaderTheme =
   | 'ocean'
   | 'starry'
   | 'coffee'
-  | 'obsidian';
+  | 'obsidian'
+  | 'aurora'
+  | 'crimson'
+  | 'parchment'
+  | 'emerald_legend';
 export type ReaderFont = 'serif' | 'sans';
 
 export interface Chapter {

@@ -57,6 +57,22 @@
   background-color: #0B0C10;
   color: #E8EAF0;
 }
+.reader-theme-aurora {
+  background-color: #0B1D26;
+  color: #DCF5F2;
+}
+.reader-theme-crimson {
+  background-color: #1C0E14;
+  color: #F7E8EC;
+}
+.reader-theme-parchment {
+  background-color: #F5ECD7;
+  color: #2B1F14;
+}
+.reader-theme-emerald_legend {
+  background-color: #071A15;
+  color: #D7F5EA;
+}
 
 @keyframes goldPulse {
   0%, 100% {

@@ -16,12 +16,16 @@ import { isAutoWarningMessage } from '@/lib/autoWarnings';
 import { formatPointsDelta } from '@/lib/pointAdjustments';
 import {
   POINTS_PER_HONEST_PAGE,
+  PROGRESSION_STAGES,
+  STAGE_META,
   calculateStudentPoints,
   getAgeGroup,
   getAgeGroupMeta,
   getFrameRewardById,
+  getRanksForAgeGroup,
   getRewardsForAgeGroup,
   getStudentRank,
+  ProgressionStage,
   RewardCategory,
 } from '@/lib/gamification';
 import {
@@ -114,7 +118,9 @@ export default function StudentProfilePage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [activeProfileTab, setActiveProfileTab] = useState<ProfileTab>('books');
   const [rewardFilter, setRewardFilter] = useState<'all' | RewardCategory>('all');
+  const [rewardStageFilter, setRewardStageFilter] = useState<'all' | ProgressionStage>('all');
   const [avatarFilter, setAvatarFilter] = useState<'all' | AvatarCategory>('all');
+  const [avatarStageFilter, setAvatarStageFilter] = useState<'all' | ProgressionStage>('all');
   const [showCertificateModal, setShowCertificateModal] = useState(false);
 
   const loadBooks = useCallback(async (force = false) => {
@@ -276,14 +282,18 @@ export default function StudentProfilePage() {
     () => getStudentRank(pointsBreakdown.totalPoints, ageGroup),
     [pointsBreakdown.totalPoints, ageGroup]
   );
+  const ageRanks = useMemo(() => getRanksForAgeGroup(ageGroup), [ageGroup]);
+  const currentStageMeta = STAGE_META[rankProgress.current.stage];
 
   const ageRewards = useMemo(() => getRewardsForAgeGroup(ageGroup), [ageGroup]);
   const filteredRewards = useMemo(
     () =>
-      rewardFilter === 'all'
-        ? ageRewards
-        : ageRewards.filter((r) => r.category === rewardFilter),
-    [ageRewards, rewardFilter]
+      ageRewards.filter(
+        (r) =>
+          (rewardFilter === 'all' || r.category === rewardFilter) &&
+          (rewardStageFilter === 'all' || r.stage === rewardStageFilter)
+      ),
+    [ageRewards, rewardFilter, rewardStageFilter]
   );
   const unlockedRewardsCount = useMemo(
     () => ageRewards.filter((r) => pointsBreakdown.totalPoints >= r.requiredPoints).length,
@@ -299,10 +309,12 @@ export default function StudentProfilePage() {
   const allAvatars = useMemo(() => getAvatarsForAgeGroup(ageGroup), [ageGroup]);
   const filteredAvatars = useMemo(
     () =>
-      avatarFilter === 'all'
-        ? allAvatars
-        : allAvatars.filter((av) => av.category === avatarFilter),
-    [allAvatars, avatarFilter]
+      allAvatars.filter(
+        (av) =>
+          (avatarFilter === 'all' || av.category === avatarFilter) &&
+          (avatarStageFilter === 'all' || av.stage === avatarStageFilter)
+      ),
+    [allAvatars, avatarFilter, avatarStageFilter]
   );
   const unlockedAvatarsCount = useMemo(
     () => allAvatars.filter((av) => pointsBreakdown.totalPoints >= av.requiredPoints).length,
@@ -429,7 +441,10 @@ export default function StudentProfilePage() {
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-indigo-100/85">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-indigo-100/85">
+                      <span className="px-2 py-0.5 rounded-full bg-white/15 border border-white/20 text-white text-[10px] font-extrabold">
+                        {currentStageMeta.icon} {currentStageMeta.shortLabel}
+                      </span>
                       <span className="font-bold text-[#FFE082]">
                         {rankProgress.current.icon} {rankProgress.current.title}
                       </span>
@@ -437,7 +452,7 @@ export default function StudentProfilePage() {
                       <span>
                         {rankProgress.next
                           ? `До «${rankProgress.next.title}»: ${rankProgress.pointsToNext} б.`
-                          : 'Максимальный ранг 🏆'}
+                          : 'Максимальный ранг · Зал Легенд 👑'}
                       </span>
                     </div>
 
@@ -547,7 +562,7 @@ export default function StudentProfilePage() {
                 }`}
               >
                 <Trophy className="w-3.5 h-3.5" />
-                <span>Награды</span>
+                <span>Награды и достижения</span>
                 <span className="opacity-75 font-mono">
                   ({unlockedRewardsCount}/{ageRewards.length})
                 </span>
@@ -745,10 +760,10 @@ export default function StudentProfilePage() {
 
             {/* ВКЛАДКА 2: КОЛЛЕКЦИЯ АВАТАРОК */}
             {activeProfileTab === 'avatars' && (
-              <section className="bg-white dark:bg-[#1C1F26] rounded-[24px] p-4 sm:p-5 border border-[#E0E2EC]/70 dark:border-[#2F323D] shadow-sm space-y-3.5">
+              <section className="bg-white dark:bg-[#1C1F26] rounded-[24px] p-4 sm:p-5 border border-[#E0E2EC]/70 dark:border-[#2F323D] shadow-sm space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="text-xs text-[#74777F] dark:text-[#90939C]">
-                    Своё фото загружать нельзя — новые аватарки открываются за баллы чтения ({ageGroupMeta.label})
+                    Аватарки разделены на <b>3 этапа</b> ({ageGroupMeta.label}) — самые редкие и <b>Легенда</b> открываются на III этапе
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {(
@@ -775,103 +790,229 @@ export default function StudentProfilePage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                  {filteredAvatars.map((av) => {
-                    const isUnlocked = pointsBreakdown.totalPoints >= av.requiredPoints;
-                    const isSelected = effectiveAvatarId === av.id;
-                    const rarityMeta = AVATAR_RARITY_META[av.rarity];
-                    const pct =
-                      av.requiredPoints === 0
-                        ? 100
-                        : Math.min(
-                            100,
-                            Math.round((pointsBreakdown.totalPoints / av.requiredPoints) * 100)
-                          );
+                {/* Карточки-переключатели этапов для аватарок */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {PROGRESSION_STAGES.map((stage) => {
+                    const meta = STAGE_META[stage];
+                    const stageAvatars = allAvatars.filter((av) => av.stage === stage);
+                    const unlockedInStage = stageAvatars.filter(
+                      (av) => pointsBreakdown.totalPoints >= av.requiredPoints
+                    ).length;
+                    const pct = Math.round(
+                      (unlockedInStage / Math.max(1, stageAvatars.length)) * 100
+                    );
+                    const minPts = stageAvatars[0]?.requiredPoints ?? 0;
+                    const maxPts = stageAvatars[stageAvatars.length - 1]?.requiredPoints ?? 0;
+                    const isSelectedStage = avatarStageFilter === stage;
 
                     return (
-                      <div
-                        key={av.id}
-                        title={av.subtitle}
-                        className={`p-2.5 rounded-2xl border flex flex-col justify-between gap-2 text-center transition-all ${
-                          isSelected
-                            ? 'border-[#3F51B5] ring-2 ring-[#3F51B5]/40 bg-indigo-50/50 dark:bg-indigo-950/25'
-                            : rarityMeta.cardClass
+                      <button
+                        key={stage}
+                        type="button"
+                        onClick={() =>
+                          setAvatarStageFilter(isSelectedStage ? 'all' : stage)
+                        }
+                        className={`text-left p-3 rounded-2xl border transition-all space-y-2 ${
+                          meta.headerBgClass
+                        } ${
+                          isSelectedStage
+                            ? 'ring-2 ring-[#3F51B5] shadow-sm'
+                            : 'hover:border-[#3F51B5]/60'
                         }`}
                       >
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <span
-                              className={`px-1.5 py-0.5 rounded-full text-[8.5px] font-extrabold uppercase tracking-wider ${rarityMeta.badgeClass}`}
-                            >
-                              {rarityMeta.label}
-                            </span>
-                            <span className="text-[10px] font-mono font-bold text-[#74777F] dark:text-[#90939C]">
-                              {av.requiredPoints === 0 ? 'Старт' : `${av.requiredPoints} б.`}
-                            </span>
-                          </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#191C20] dark:text-white inline-flex items-center gap-1.5">
+                            <span>{meta.icon}</span>
+                            <span>{meta.shortLabel}</span>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold border ${meta.badgeClass}`}
+                          >
+                            {unlockedInStage}/{stageAvatars.length}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[10.5px] text-[#74777F] dark:text-[#90939C]">
+                          <span className="truncate font-semibold">
+                            {stage === 1
+                              ? 'Путь читателя'
+                              : stage === 2
+                              ? 'Мастерство'
+                              : 'Зал Легенд'}
+                          </span>
+                          <span className="font-mono shrink-0">
+                            {minPts}–{maxPts} б.
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${meta.accentBarClass}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                          <div className="relative mx-auto w-14 h-14 flex items-center justify-center">
-                            <StudentAvatar
-                              avatarId={av.id}
-                              size={56}
-                              className={`${rarityMeta.ringClass} transition-transform ${
-                                !isUnlocked ? 'opacity-75 grayscale-[25%]' : 'hover:scale-105'
-                              }`}
-                            />
-                            {!isUnlocked && (
-                              <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-gray-900/90 text-white flex items-center justify-center border border-white/20">
-                                <Lock className="w-2.5 h-2.5" />
-                              </span>
-                            )}
-                            {isSelected && (
-                              <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center border-2 border-white dark:border-[#1C1F26]">
-                                <Check className="w-3 h-3" />
-                              </span>
-                            )}
-                          </div>
+                {avatarStageFilter !== 'all' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setAvatarStageFilter('all')}
+                      className="text-[11px] font-bold text-[#3F51B5] dark:text-[#A5B4FC] hover:underline"
+                    >
+                      Показать все 3 этапа
+                    </button>
+                  </div>
+                )}
 
-                          <div className="font-extrabold text-[11.5px] text-[#191C20] dark:text-white leading-tight truncate">
-                            {av.name}
+                {/* Секции аватарок по этапам I, II, III */}
+                <div className="space-y-5">
+                  {PROGRESSION_STAGES.filter(
+                    (stage) => avatarStageFilter === 'all' || avatarStageFilter === stage
+                  ).map((stage) => {
+                    const meta = STAGE_META[stage];
+                    const stageItems = filteredAvatars.filter((av) => av.stage === stage);
+                    const totalStageAvatars = allAvatars.filter((av) => av.stage === stage);
+                    const unlockedStageCount = totalStageAvatars.filter(
+                      (av) => pointsBreakdown.totalPoints >= av.requiredPoints
+                    ).length;
+                    const isStageComplete =
+                      totalStageAvatars.length > 0 &&
+                      unlockedStageCount === totalStageAvatars.length;
+
+                    if (stageItems.length === 0) return null;
+
+                    return (
+                      <div key={stage} className="space-y-3">
+                        <div
+                          className={`px-3.5 py-2.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${meta.headerBgClass}`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs sm:text-sm font-extrabold text-[#191C20] dark:text-white inline-flex items-center gap-1.5">
+                                <span>{meta.icon}</span>
+                                <span>{meta.title}</span>
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${meta.badgeClass}`}
+                              >
+                                {isStageComplete
+                                  ? '✓ Этап собран'
+                                  : `Открыто ${unlockedStageCount} из ${totalStageAvatars.length}`}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#74777F] dark:text-[#90939C] mt-0.5">
+                              {meta.subtitle}
+                            </p>
                           </div>
                         </div>
 
-                        {isUnlocked ? (
-                          <button
-                            type="button"
-                            onClick={() => setEquippedAvatarId(av.id)}
-                            disabled={isSelected}
-                            className={`w-full py-1 px-2 rounded-lg text-[10.5px] font-bold transition-all ${
-                              isSelected
-                                ? 'bg-emerald-600 text-white cursor-default'
-                                : av.rarity === 'premium'
-                                ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-amber-950'
-                                : av.rarity === 'legendary'
-                                ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white'
-                                : 'bg-[#3F51B5] hover:bg-[#303F9F] text-white'
-                            }`}
-                          >
-                            {isSelected ? '✓ Активна' : 'Выбрать'}
-                          </button>
-                        ) : (
-                          <div className="space-y-1">
-                            <div className="flex justify-between text-[9.5px] font-mono text-[#74777F]">
-                              <span>+{av.requiredPoints - pointsBreakdown.totalPoints} б.</span>
-                              <span>{pct}%</span>
-                            </div>
-                            <div className="w-full h-1 rounded-full bg-[#E0E2EC] dark:bg-[#2E323D] overflow-hidden">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                          {stageItems.map((av) => {
+                            const isUnlocked = pointsBreakdown.totalPoints >= av.requiredPoints;
+                            const isSelected = effectiveAvatarId === av.id;
+                            const rarityMeta = AVATAR_RARITY_META[av.rarity];
+                            const pct =
+                              av.requiredPoints === 0
+                                ? 100
+                                : Math.min(
+                                    100,
+                                    Math.round(
+                                      (pointsBreakdown.totalPoints / av.requiredPoints) * 100
+                                    )
+                                  );
+
+                            return (
                               <div
-                                className={`h-full rounded-full ${
-                                  av.rarity === 'premium'
-                                    ? 'bg-amber-500'
-                                    : av.rarity === 'legendary'
-                                    ? 'bg-emerald-500'
-                                    : 'bg-[#3F51B5]'
+                                key={av.id}
+                                title={av.subtitle}
+                                className={`p-2.5 rounded-2xl border flex flex-col justify-between gap-2 text-center transition-all ${
+                                  isSelected
+                                    ? 'border-[#3F51B5] ring-2 ring-[#3F51B5]/40 bg-indigo-50/50 dark:bg-indigo-950/25'
+                                    : rarityMeta.cardClass
                                 }`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-                          </div>
-                        )}
+                              >
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-full text-[8.5px] font-extrabold uppercase tracking-wider ${rarityMeta.badgeClass}`}
+                                    >
+                                      {rarityMeta.label}
+                                    </span>
+                                    <span className="text-[10px] font-mono font-bold text-[#74777F] dark:text-[#90939C]">
+                                      {av.requiredPoints === 0 ? 'Старт' : `${av.requiredPoints} б.`}
+                                    </span>
+                                  </div>
+
+                                  <div className="relative mx-auto w-14 h-14 flex items-center justify-center">
+                                    <StudentAvatar
+                                      avatarId={av.id}
+                                      size={56}
+                                      className={`${rarityMeta.ringClass} transition-transform ${
+                                        !isUnlocked
+                                          ? 'opacity-75 grayscale-[25%]'
+                                          : 'hover:scale-105'
+                                      }`}
+                                    />
+                                    {!isUnlocked && (
+                                      <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-gray-900/90 text-white flex items-center justify-center border border-white/20">
+                                        <Lock className="w-2.5 h-2.5" />
+                                      </span>
+                                    )}
+                                    {isSelected && (
+                                      <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center border-2 border-white dark:border-[#1C1F26]">
+                                        <Check className="w-3 h-3" />
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="font-extrabold text-[11.5px] text-[#191C20] dark:text-white leading-tight truncate">
+                                    {av.name}
+                                  </div>
+                                </div>
+
+                                {isUnlocked ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEquippedAvatarId(av.id)}
+                                    disabled={isSelected}
+                                    className={`w-full py-1 px-2 rounded-lg text-[10.5px] font-bold transition-all ${
+                                      isSelected
+                                        ? 'bg-emerald-600 text-white cursor-default'
+                                        : av.rarity === 'premium'
+                                        ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-amber-950'
+                                        : av.rarity === 'legendary'
+                                        ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white'
+                                        : 'bg-[#3F51B5] hover:bg-[#303F9F] text-white'
+                                    }`}
+                                  >
+                                    {isSelected ? '✓ Активна' : 'Выбрать'}
+                                  </button>
+                                ) : (
+                                  <div className="space-y-1">
+                                    <div className="flex justify-between text-[9.5px] font-mono text-[#74777F]">
+                                      <span>+{av.requiredPoints - pointsBreakdown.totalPoints} б.</span>
+                                      <span>{pct}%</span>
+                                    </div>
+                                    <div className="w-full h-1 rounded-full bg-[#E0E2EC] dark:bg-[#2E323D] overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full ${
+                                          av.rarity === 'premium'
+                                            ? 'bg-amber-500'
+                                            : av.rarity === 'legendary'
+                                            ? 'bg-emerald-500'
+                                            : 'bg-[#3F51B5]'
+                                        }`}
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     );
                   })}
@@ -879,9 +1020,9 @@ export default function StudentProfilePage() {
               </section>
             )}
 
-            {/* ВКЛАДКА 3: БАЛЛЫ И НАГРАДЫ */}
+            {/* ВКЛАДКА 3: БАЛЛЫ, НАГРАДЫ И ДОСТИЖЕНИЯ (ПО ЭТАПАМ I, II, III) */}
             {activeProfileTab === 'rewards' && (
-              <section className="bg-white dark:bg-[#1C1F26] rounded-[24px] p-4 sm:p-5 border border-[#E0E2EC]/70 dark:border-[#2F323D] shadow-sm space-y-3.5">
+              <section className="bg-white dark:bg-[#1C1F26] rounded-[24px] p-4 sm:p-5 border border-[#E0E2EC]/70 dark:border-[#2F323D] shadow-sm space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
                     <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-bold">
@@ -931,7 +1072,7 @@ export default function StudentProfilePage() {
                 <div className="flex items-center gap-1.5 text-[11px] text-[#74777F] dark:text-[#90939C]">
                   <Info className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                   <span>
-                    +{POINTS_PER_HONEST_PAGE} б./честная стр., +{pointsBreakdown.completionBonusPerBook} б./книга ({ageGroupMeta.label}). Быстрое пролистывание, повторное листание туда-сюда и простой вкладки не приносят баллов.
+                    +{POINTS_PER_HONEST_PAGE} б./честная стр., +{pointsBreakdown.completionBonusPerBook} б./книга ({ageGroupMeta.label}). Все достижения, звания, стили и темы разделены на 3 этапа — «Легенда» открывается на вершине III этапа.
                   </span>
                 </div>
 
@@ -982,118 +1123,352 @@ export default function StudentProfilePage() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                  {filteredRewards.map((reward) => {
-                    const isUnlocked = pointsBreakdown.totalPoints >= reward.requiredPoints;
-                    const pct = Math.min(
-                      100,
-                      Math.round((pointsBreakdown.totalPoints / Math.max(1, reward.requiredPoints)) * 100)
+                {/* Обзор и фильтр 3 этапов */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {PROGRESSION_STAGES.map((stage) => {
+                    const meta = STAGE_META[stage];
+                    const stageRanks = ageRanks.filter((r) => r.stage === stage);
+                    const stageRewards = ageRewards.filter((r) => r.stage === stage);
+                    const unlockedRanks = stageRanks.filter(
+                      (r) => pointsBreakdown.totalPoints >= r.minPoints
+                    ).length;
+                    const unlockedRewards = stageRewards.filter(
+                      (r) => pointsBreakdown.totalPoints >= r.requiredPoints
+                    ).length;
+                    const totalItems = stageRanks.length + stageRewards.length;
+                    const unlockedItems = unlockedRanks + unlockedRewards;
+                    const pct = Math.round((unlockedItems / Math.max(1, totalItems)) * 100);
+                    const maxStagePoints = Math.max(
+                      stageRanks[stageRanks.length - 1]?.minPoints ?? 0,
+                      stageRewards[stageRewards.length - 1]?.requiredPoints ?? 0
                     );
-                    const isFrameActive =
-                      reward.category === 'frame' && equippedFrameId === reward.id && isUnlocked;
-                    const isThemeActive =
-                      reward.category === 'theme' && readerTheme === reward.themeValue && isUnlocked;
+                    const minStagePoints = Math.min(
+                      stageRanks[0]?.minPoints ?? 0,
+                      stageRewards[0]?.requiredPoints ?? 0
+                    );
+                    const isSelectedStage = rewardStageFilter === stage;
+
+                    return (
+                      <button
+                        key={stage}
+                        type="button"
+                        onClick={() =>
+                          setRewardStageFilter(isSelectedStage ? 'all' : stage)
+                        }
+                        className={`text-left p-3 rounded-2xl border transition-all space-y-2 ${
+                          meta.headerBgClass
+                        } ${
+                          isSelectedStage
+                            ? 'ring-2 ring-[#3F51B5] shadow-sm'
+                            : 'hover:border-[#3F51B5]/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#191C20] dark:text-white inline-flex items-center gap-1.5">
+                            <span>{meta.icon}</span>
+                            <span>{meta.shortLabel}</span>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold border ${meta.badgeClass}`}
+                          >
+                            {pct === 100 ? '✓ Пройден' : `${unlockedItems}/${totalItems}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[10.5px] text-[#74777F] dark:text-[#90939C]">
+                          <span className="truncate font-semibold">
+                            {stage === 1
+                              ? 'Путь читателя'
+                              : stage === 2
+                              ? 'Мастерство'
+                              : 'Зал Легенд'}
+                          </span>
+                          <span className="font-mono shrink-0">
+                            {minStagePoints}–{maxStagePoints} б.
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${meta.accentBarClass}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {rewardStageFilter !== 'all' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setRewardStageFilter('all')}
+                      className="text-[11px] font-bold text-[#3F51B5] dark:text-[#A5B4FC] hover:underline"
+                    >
+                      Показать все 3 этапа
+                    </button>
+                  </div>
+                )}
+
+                {/* Секции достижений, званий, стилей и наград по этапам I, II, III */}
+                <div className="space-y-6">
+                  {PROGRESSION_STAGES.filter(
+                    (stage) => rewardStageFilter === 'all' || rewardStageFilter === stage
+                  ).map((stage) => {
+                    const meta = STAGE_META[stage];
+                    const stageRanks = ageRanks.filter((r) => r.stage === stage);
+                    const stageAllRewards = ageRewards.filter((r) => r.stage === stage);
+                    const stageFilteredRewards = filteredRewards.filter(
+                      (r) => r.stage === stage
+                    );
+                    const unlockedRanksCount = stageRanks.filter(
+                      (r) => pointsBreakdown.totalPoints >= r.minPoints
+                    ).length;
+                    const unlockedStageRewardsCount = stageAllRewards.filter(
+                      (r) => pointsBreakdown.totalPoints >= r.requiredPoints
+                    ).length;
+                    const isStageDone =
+                      unlockedRanksCount === stageRanks.length &&
+                      unlockedStageRewardsCount === stageAllRewards.length;
 
                     return (
                       <div
-                        key={reward.id}
-                        className={`p-3 rounded-2xl border flex flex-col justify-between gap-2.5 transition-all ${
-                          isFrameActive || isThemeActive
-                            ? 'border-[#3F51B5] bg-indigo-50/50 dark:bg-indigo-950/25 ring-1 ring-[#3F51B5]'
-                            : isUnlocked
-                            ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/25 dark:bg-emerald-950/10'
-                            : 'border-[#E0E2EC]/70 dark:border-[#2F323D] bg-[#F8F9FE]/60 dark:bg-[#151820] opacity-85'
-                        }`}
+                        key={stage}
+                        className="space-y-3 pt-1 first:pt-0"
                       >
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <div
-                              style={
-                                reward.frameStyle
-                                  ? { background: reward.frameStyle.avatarBg }
-                                  : reward.themePreviewBg
-                                  ? {
-                                      backgroundColor: reward.themePreviewBg,
-                                      color: reward.themePreviewText,
-                                    }
-                                  : undefined
-                              }
-                              className={`w-8 h-8 rounded-lg flex items-center justify-center text-base border border-black/10 ${
-                                !reward.frameStyle && !reward.themePreviewBg
-                                  ? 'bg-amber-100 dark:bg-amber-950/50'
-                                  : ''
-                              }`}
-                            >
-                              {reward.icon}
+                        {/* Заголовок этапа */}
+                        <div
+                          className={`px-4 py-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${meta.headerBgClass}`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h2 className="text-sm font-extrabold text-[#191C20] dark:text-white inline-flex items-center gap-1.5">
+                                <span>{meta.icon}</span>
+                                <span>{meta.title}</span>
+                              </h2>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${meta.badgeClass}`}
+                              >
+                                {isStageDone
+                                  ? '✓ Этап полностью пройден'
+                                  : `Звания: ${unlockedRanksCount}/${stageRanks.length} · Награды: ${unlockedStageRewardsCount}/${stageAllRewards.length}`}
+                              </span>
                             </div>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[9.5px] font-mono font-extrabold ${
-                                isUnlocked
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
-                                  : 'bg-gray-200/80 dark:bg-white/10 text-gray-600 dark:text-gray-300'
-                              }`}
-                            >
-                              {isUnlocked ? '✓ Открыто' : `🔒 ${reward.requiredPoints} б.`}
-                            </span>
-                          </div>
-
-                          <div>
-                            <h3 className="font-extrabold text-xs text-[#191C20] dark:text-white leading-snug">
-                              {reward.title}
-                            </h3>
-                            <p className="text-[10.5px] text-[#74777F] dark:text-[#90939C] mt-0.5 line-clamp-2 leading-snug">
-                              {reward.description}
+                            <p className="text-[11px] text-[#74777F] dark:text-[#90939C] mt-0.5">
+                              {meta.subtitle}
                             </p>
                           </div>
                         </div>
 
-                        {!isUnlocked ? (
-                          <div className="space-y-1">
-                            <div className="flex justify-between text-[9.5px] font-mono text-[#74777F]">
-                              <span>Ещё {reward.requiredPoints - pointsBreakdown.totalPoints} б.</span>
-                              <span>{pct}%</span>
-                            </div>
-                            <div className="w-full h-1 rounded-full bg-[#E0E2EC] dark:bg-[#2E323D] overflow-hidden">
-                              <div className="h-full rounded-full bg-[#3F51B5]" style={{ width: `${pct}%` }} />
-                            </div>
+                        {/* Достижения и звания этапа */}
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#74777F] dark:text-[#90939C] px-1">
+                            Достижения и звания ({meta.shortLabel})
                           </div>
-                        ) : reward.category === 'frame' ? (
-                          <button
-                            type="button"
-                            onClick={() => setEquippedFrameId(isFrameActive ? null : reward.id)}
-                            className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition-all ${
-                              isFrameActive
-                                ? 'bg-[#3F51B5] text-white'
-                                : 'bg-white dark:bg-[#22252D] border border-[#3F51B5]/40 text-[#3F51B5] dark:text-[#A5B4FC]'
-                            }`}
-                          >
-                            {isFrameActive ? '✓ Надет (снять)' : 'Надеть стиль'}
-                          </button>
-                        ) : reward.category === 'theme' && reward.themeValue ? (
-                          <button
-                            type="button"
-                            onClick={() => setReaderTheme(reward.themeValue!)}
-                            className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-all ${
-                              isThemeActive
-                                ? 'bg-[#3F51B5] text-white'
-                                : 'bg-white dark:bg-[#22252D] border border-[#3F51B5]/40 text-[#3F51B5] dark:text-[#A5B4FC]'
-                            }`}
-                          >
-                            <Palette className="w-3 h-3" />
-                            <span>{isThemeActive ? '✓ Активна' : 'Включить'}</span>
-                          </button>
-                        ) : reward.perkType === 'certificate' ? (
-                          <button
-                            type="button"
-                            onClick={() => setShowCertificateModal(true)}
-                            className="w-full py-1.5 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1"
-                          >
-                            <Award className="w-3.5 h-3.5" />
-                            <span>Сертификат</span>
-                          </button>
-                        ) : (
-                          <div className="py-1.5 px-2 rounded-xl bg-amber-100/80 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 text-[10.5px] font-bold text-center">
-                            ✓ Покажи библиотекарю
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                            {stageRanks.map((tier) => {
+                              const isAchieved = pointsBreakdown.totalPoints >= tier.minPoints;
+                              const isCurrent = rankProgress.current.level === tier.level;
+                              const isLegendRank = tier.stage === 3 && tier.level === 12;
+
+                              return (
+                                <div
+                                  key={tier.level}
+                                  className={`p-2.5 rounded-2xl border transition-all flex flex-col justify-between gap-1.5 ${
+                                    isCurrent
+                                      ? 'border-[#3F51B5] bg-indigo-50/70 dark:bg-indigo-950/35 ring-1 ring-[#3F51B5]'
+                                      : isLegendRank
+                                      ? isAchieved
+                                        ? 'border-emerald-400 bg-gradient-to-br from-amber-50/90 to-emerald-50/80 dark:from-amber-950/35 dark:to-emerald-950/35 avatar-card-jade'
+                                        : 'border-amber-300/80 dark:border-amber-700/60 bg-amber-50/40 dark:bg-amber-950/15'
+                                      : isAchieved
+                                      ? 'border-emerald-200/90 dark:border-emerald-900/50 bg-emerald-50/35 dark:bg-emerald-950/15'
+                                      : 'border-[#E0E2EC]/70 dark:border-[#2F323D] bg-[#F8F9FE]/60 dark:bg-[#151820] opacity-80'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-lg leading-none">{tier.icon}</span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-full text-[9px] font-mono font-extrabold ${
+                                        isCurrent
+                                          ? 'bg-[#3F51B5] text-white'
+                                          : isAchieved
+                                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                                          : 'bg-gray-200/80 dark:bg-white/10 text-gray-600 dark:text-gray-300'
+                                      }`}
+                                    >
+                                      {isCurrent
+                                        ? 'Текущий'
+                                        : isAchieved
+                                        ? '✓ Есть'
+                                        : `${tier.minPoints} б.`}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <div className="text-[11.5px] font-extrabold text-[#191C20] dark:text-white leading-tight">
+                                      {tier.title}
+                                    </div>
+                                    <div className="text-[9.5px] font-mono text-[#74777F] dark:text-[#90939C] mt-0.5">
+                                      Ур. {tier.level} · от {tier.minPoints} б.
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Стили, темы и привилегии этапа */}
+                        {stageFilteredRewards.length > 0 && (
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#74777F] dark:text-[#90939C] px-1">
+                              Стили профиля, темы и привилегии ({meta.shortLabel})
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                              {stageFilteredRewards.map((reward) => {
+                                const isUnlocked =
+                                  pointsBreakdown.totalPoints >= reward.requiredPoints;
+                                const pct = Math.min(
+                                  100,
+                                  Math.round(
+                                    (pointsBreakdown.totalPoints /
+                                      Math.max(1, reward.requiredPoints)) *
+                                      100
+                                  )
+                                );
+                                const isFrameActive =
+                                  reward.category === 'frame' &&
+                                  equippedFrameId === reward.id &&
+                                  isUnlocked;
+                                const isThemeActive =
+                                  reward.category === 'theme' &&
+                                  readerTheme === reward.themeValue &&
+                                  isUnlocked;
+                                const isLegendReward =
+                                  reward.stage === 3 && reward.id.endsWith('_frame_legend');
+
+                                return (
+                                  <div
+                                    key={reward.id}
+                                    className={`p-3 rounded-2xl border flex flex-col justify-between gap-2.5 transition-all ${
+                                      isFrameActive || isThemeActive
+                                        ? 'border-[#3F51B5] bg-indigo-50/50 dark:bg-indigo-950/25 ring-1 ring-[#3F51B5]'
+                                        : isLegendReward
+                                        ? isUnlocked
+                                          ? 'border-emerald-400 bg-gradient-to-b from-emerald-50/80 to-amber-50/50 dark:from-emerald-950/35 dark:to-amber-950/20 avatar-card-jade'
+                                          : 'border-amber-300/80 dark:border-amber-700/60 bg-amber-50/35 dark:bg-amber-950/15'
+                                        : isUnlocked
+                                        ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/25 dark:bg-emerald-950/10'
+                                        : 'border-[#E0E2EC]/70 dark:border-[#2F323D] bg-[#F8F9FE]/60 dark:bg-[#151820] opacity-85'
+                                    }`}
+                                  >
+                                    <div className="space-y-1.5">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div
+                                          style={
+                                            reward.frameStyle
+                                              ? { background: reward.frameStyle.avatarBg }
+                                              : reward.themePreviewBg
+                                              ? {
+                                                  backgroundColor: reward.themePreviewBg,
+                                                  color: reward.themePreviewText,
+                                                }
+                                              : undefined
+                                          }
+                                          className={`w-8 h-8 rounded-lg flex items-center justify-center text-base border border-black/10 ${
+                                            !reward.frameStyle && !reward.themePreviewBg
+                                              ? 'bg-amber-100 dark:bg-amber-950/50'
+                                              : ''
+                                          }`}
+                                        >
+                                          {reward.icon}
+                                        </div>
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[9.5px] font-mono font-extrabold ${
+                                            isUnlocked
+                                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                                              : 'bg-gray-200/80 dark:bg-white/10 text-gray-600 dark:text-gray-300'
+                                          }`}
+                                        >
+                                          {isUnlocked ? '✓ Открыто' : `🔒 ${reward.requiredPoints} б.`}
+                                        </span>
+                                      </div>
+
+                                      <div>
+                                        <h3 className="font-extrabold text-xs text-[#191C20] dark:text-white leading-snug">
+                                          {reward.title}
+                                        </h3>
+                                        <p className="text-[10.5px] text-[#74777F] dark:text-[#90939C] mt-0.5 line-clamp-2 leading-snug">
+                                          {reward.description}
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    {!isUnlocked ? (
+                                      <div className="space-y-1">
+                                        <div className="flex justify-between text-[9.5px] font-mono text-[#74777F]">
+                                          <span>
+                                            Ещё {reward.requiredPoints - pointsBreakdown.totalPoints} б.
+                                          </span>
+                                          <span>{pct}%</span>
+                                        </div>
+                                        <div className="w-full h-1 rounded-full bg-[#E0E2EC] dark:bg-[#2E323D] overflow-hidden">
+                                          <div
+                                            className={`h-full rounded-full ${
+                                              stage === 3
+                                                ? 'bg-gradient-to-r from-amber-400 to-emerald-500'
+                                                : stage === 2
+                                                ? 'bg-purple-500'
+                                                : 'bg-[#3F51B5]'
+                                            }`}
+                                            style={{ width: `${pct}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    ) : reward.category === 'frame' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEquippedFrameId(isFrameActive ? null : reward.id)
+                                        }
+                                        className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition-all ${
+                                          isFrameActive
+                                            ? 'bg-[#3F51B5] text-white'
+                                            : 'bg-white dark:bg-[#22252D] border border-[#3F51B5]/40 text-[#3F51B5] dark:text-[#A5B4FC]'
+                                        }`}
+                                      >
+                                        {isFrameActive ? '✓ Надет (снять)' : 'Надеть стиль'}
+                                      </button>
+                                    ) : reward.category === 'theme' && reward.themeValue ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setReaderTheme(reward.themeValue!)}
+                                        className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-all ${
+                                          isThemeActive
+                                            ? 'bg-[#3F51B5] text-white'
+                                            : 'bg-white dark:bg-[#22252D] border border-[#3F51B5]/40 text-[#3F51B5] dark:text-[#A5B4FC]'
+                                        }`}
+                                      >
+                                        <Palette className="w-3 h-3" />
+                                        <span>{isThemeActive ? '✓ Активна' : 'Включить'}</span>
+                                      </button>
+                                    ) : reward.perkType === 'certificate' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowCertificateModal(true)}
+                                        className="w-full py-1.5 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                                      >
+                                        <Award className="w-3.5 h-3.5" />
+                                        <span>Сертификат</span>
+                                      </button>
+                                    ) : (
+                                      <div className="py-1.5 px-2 rounded-xl bg-amber-100/80 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 text-[10.5px] font-bold text-center">
+                                        ✓ Покажи библиотекарю
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
                         )}
                       </div>
