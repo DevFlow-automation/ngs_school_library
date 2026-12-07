@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { Header } from '@/components/Header';
+import { MigrationAnnouncement } from '@/components/MigrationAnnouncement';
 import { ReaderModal } from '@/components/ReaderModal';
 import { StudentAvatar } from '@/components/StudentAvatar';
 import { useReadingStore } from '@/store/useReadingStore';
@@ -321,6 +322,8 @@ export default function StudentProfilePage() {
       <Header />
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-4 space-y-4">
+        <MigrationAnnouncement />
+
         {/* Верхняя навигация */}
         <div className="flex items-center justify-between gap-2">
           <Link
